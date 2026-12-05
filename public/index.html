@@ -49,6 +49,23 @@
       <button id="domain-insights" class="secondary">Inspect domain and pod correlations</button>
       <pre id="domain-data">Candidates are associations, not proof of cause.</pre>
     </section>
+    <section class="panel">
+      <p class="eyebrow">DISTRIBUTED SIMULATION</p><h2>Separate domain services</h2>
+      <p class="muted">Synthetic topology and independent node-local agent maps. Domain faults do not change the route simulator.</p>
+      <label for="domain-scenario">Domain fault scenario</label>
+      <select id="domain-scenario">
+        <option value="normal">Normal</option>
+        <option value="optical-fault">Optical fault</option>
+        <option value="microwave-only-fault">Microwave-only fault</option>
+        <option value="ip-fault">IP-only fault</option>
+        <option value="microwave-fault">Microwave fault affecting IP</option>
+        <option value="shared-fault">Varying shared microwave and IP fault</option>
+      </select>
+      <pre id="domain-topology">Distributed domains are not configured.</pre>
+      <pre id="distributed-domains">Waiting for domain observations.</pre>
+      <button id="distributed-insights" class="secondary">Inspect separate agent maps</button>
+      <pre id="distributed-data">Candidates are not merged across agents or proof of cause.</pre>
+    </section>
     <div class="grid">
       <section class="panel">
         <p class="eyebrow">DECISION SUPPORT</p><h2>Route recommendation</h2>

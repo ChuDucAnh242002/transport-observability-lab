@@ -75,6 +75,37 @@ $('domain-insights').addEventListener('click', async () => {
     $('domain-data').textContent = error.message;
   }
 });
+async function refreshDistributed() {
+  try {
+    const [topology, scenario, observations] = await Promise.all([
+      request('/api/domain-topology'), request('/api/domain-scenario'), request('/api/distributed-domains'),
+    ]);
+    $('domain-topology').textContent = JSON.stringify({ topology, scenario }, null, 2);
+    $('domain-scenario').value = scenario.name;
+    $('domain-scenario').disabled = false;
+    $('distributed-insights').disabled = false;
+    $('distributed-domains').textContent = JSON.stringify(observations, null, 2);
+  } catch (error) {
+    $('domain-topology').textContent = error.message;
+    $('domain-scenario').disabled = true;
+    $('distributed-insights').disabled = true;
+  }
+}
+$('domain-scenario').addEventListener('change', async (event) => {
+  try {
+    await request('/api/domain-scenario', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scenario: event.target.value }) });
+    await refreshDistributed();
+  } catch (error) {
+    $('domain-topology').textContent = error.message;
+  }
+});
+$('distributed-insights').addEventListener('click', async () => {
+  try {
+    $('distributed-data').textContent = JSON.stringify(await request('/api/distributed-insights'), null, 2);
+  } catch (error) {
+    $('distributed-data').textContent = error.message;
+  }
+});
 $('scenario').addEventListener('change', (event) => post('/api/scenario', { scenario: event.target.value }));
 $('pause').addEventListener('click', () => post('/api/pause', { paused: !latest.paused }));
 $('apply').addEventListener('click', () => post('/api/apply'));
@@ -89,5 +120,7 @@ $('insights').addEventListener('click', async () => {
 });
 await refresh();
 await refreshDomains();
+await refreshDistributed();
 setInterval(refresh, 2000);
 setInterval(refreshDomains, 5000);
+setInterval(refreshDistributed, 5000);

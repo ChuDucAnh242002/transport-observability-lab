@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { TransportLab } from './simulator.mjs';
 import { AgentBridge } from './di-agent.mjs';
+import { collectDomains, createScenarioStore, topology } from './distributed.mjs';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -28,7 +29,8 @@ async function body(req) {
   return parsed;
 }
 
-export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null } = {}) {
+export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null } = {}) {
+  const domainScenario = createScenarioStore();
   const server = http.createServer(async (req, res) => {
     res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     res.setHeader('x-content-type-options', 'nosniff');
@@ -48,6 +50,12 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         } catch (error) {
           json(res, 502, { error: `di-agent insights unavailable: ${error.message}` });
         }
+      } else if (req.method === 'GET' && ['/api/domain-topology', '/api/domain-scenario', '/api/distributed-domains', '/api/distributed-insights'].includes(url.pathname)) {
+        if (!distributedURLs) return json(res, 503, { error: 'Distributed domains are disabled' });
+        if (url.pathname === '/api/domain-topology') return json(res, 200, topology);
+        if (url.pathname === '/api/domain-scenario') return json(res, 200, domainScenario.get());
+        const path = url.pathname === '/api/distributed-domains' ? '/observation' : '/insights';
+        json(res, 200, await collectDomains(distributedURLs, path));
       } else if (req.method === 'GET' && ['/api/domains', '/api/domain-insights'].includes(url.pathname)) {
         if (!domainURL) return json(res, 503, { error: 'Domain service is disabled' });
         try {
@@ -58,12 +66,16 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         } catch (error) {
           json(res, 502, { error: `Domain service unavailable: ${error.message}` });
         }
-      } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset'].includes(url.pathname)) {
+      } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario'].includes(url.pathname)) {
         const origin = req.headers.origin;
         if ((origin && origin !== `http://${req.headers.host}`) || req.headers['sec-fetch-site'] === 'cross-site') {
           return json(res, 403, { error: 'Cross-origin requests are not allowed' });
         }
         const input = await body(req);
+        if (url.pathname === '/api/domain-scenario') {
+          if (!distributedURLs) return json(res, 503, { error: 'Distributed domains are disabled' });
+          return json(res, 200, domainScenario.set(input.scenario));
+        }
         if (url.pathname === '/api/scenario') lab.setScenario(input.scenario);
         if (url.pathname === '/api/pause') lab.setPaused(input.paused);
         if (url.pathname === '/api/apply') lab.apply();
@@ -86,7 +98,11 @@ async function main() {
   const bridge = process.env.DI_AGENT_URL ? new AgentBridge(process.env.DI_AGENT_URL, process.env.DI_AGENT_NODE_ID) : null;
   const domainURL = process.env.DOMAIN_SERVICE_URL ?? null;
   if (domainURL && domainURL !== 'http://domain-telemetry:9091') throw new Error('DOMAIN_SERVICE_URL must be the dedicated lab service URL');
-  const server = createLabServer({ lab, bridge, domainURL });
+  if (process.env.DISTRIBUTED_DOMAINS && process.env.DISTRIBUTED_DOMAINS !== '1') throw new Error('DISTRIBUTED_DOMAINS must be 1');
+  const distributedURLs = process.env.DISTRIBUTED_DOMAINS === '1' ? {
+    optical: 'http://domain-optical:9091', microwave: 'http://domain-microwave:9091', ip: 'http://domain-ip:9091',
+  } : null;
+  const server = createLabServer({ lab, bridge, domainURL, distributedURLs });
   const host = process.env.LAB_BIND === 'cluster' ? '0.0.0.0' : '127.0.0.1';
   server.listen(port, host, () => console.log(`Transport lab listening on ${host}:${port}`));
   const timer = setInterval(() => {
