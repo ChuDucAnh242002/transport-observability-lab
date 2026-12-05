@@ -1,0 +1,30 @@
+name: transportobs
+mgmt:
+  network: transportobs-mgmt
+  ipv4-subnet: 172.30.251.0/24
+  ipv6-subnet: fd77:251::/64
+topology:
+  defaults:
+    kind: linux
+    image: transport-observability-lab:network
+    network-mode: none
+    labels:
+      transport-observability-lab: "isolated-network-demo"
+  nodes:
+    site:
+      exec:
+        - ip addr add 10.77.1.1/30 dev eth1
+        - ip addr add 10.77.2.1/30 dev eth2
+        - ip link set eth1 up
+        - ip link set eth2 up
+        - ip route add 10.77.0.2/32 via 10.77.1.2 dev eth1
+    core:
+      exec:
+        - ip addr add 10.77.1.2/30 dev eth1
+        - ip addr add 10.77.2.2/30 dev eth2
+        - ip link set eth1 up
+        - ip link set eth2 up
+        - ip addr add 10.77.0.2/32 dev lo
+  links:
+    - endpoints: ["site:eth1", "core:eth1"]
+    - endpoints: ["site:eth2", "core:eth2"]

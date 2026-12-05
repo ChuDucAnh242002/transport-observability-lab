@@ -7,8 +7,10 @@ using explicit rules. A user can apply the change **inside the simulator**,
 then inspect the before/after measurements and automatic keep or rollback.
 
 This is not Ericsson software, a 5G RAN, a microwave/optical model, or a real
-network controller. It does not configure routes, transmit packets, invoke
-Kubernetes, or contact actual network devices. Neither the route decision nor
+network controller. The default dashboard does not configure routes, transmit
+packets, invoke Kubernetes, or contact actual network devices. The optional
+Containerlab experiment below sends ICMP packets and changes one route inside
+an isolated lab container. Neither the route decision nor
 the simulator uses AI/ML. An optional [di-agent](https://github.com/DiyazY/di-agent)
 bridge sends synthetic link observations to its semantic map to explore
 statistical relationships; the lab does not use them to make decisions.
@@ -49,6 +51,81 @@ performance or causal inference follows from them. There is no packet-level
 traffic, real routing protocol, multi-hop path calculation or background traffic.
 The route trial changes an in-memory selection; its metrics come from the
 simulated selected path.
+
+## Optional: packet-level Containerlab experiment
+
+This separate CLI experiment uses [Containerlab](https://containerlab.dev/)
+and Linux netem to connect two isolated Linux containers by two veth links.
+It sends real ICMP probes through those links. It does **not** feed measurements
+into the dashboard or di-agent; the dashboard stays in synthetic mode.
+
+Prerequisites: Linux with netem support, Node 22+, Docker, Containerlab (tested
+with 0.83.0), and permission to run Containerlab as root. The image build
+downloads Alpine and packages. Containerlab creates a dedicated Docker network,
+two containers, network namespaces and a lab directory. It also writes
+lab-specific entries in `/etc/hosts` and an SSH configuration under
+`/etc/ssh/ssh_config.d/`; its destroy command removes those entries.
+The lab uses Docker network `transportobs-mgmt` with subnets
+`172.30.251.0/24` and `fd77:251::/64`. Verify they do not conflict with
+existing networks, and do not deploy if a lab called `transportobs` or either
+container name already exists: Containerlab may reconcile an existing lab.
+Do not run the experiment against an untrusted or shared Docker daemon.
+
+From the project directory:
+
+```sh
+# Inspect first; these names must not already exist.
+docker ps -a --filter name=clab-transportobs- --format '{{.Names}}'
+docker network ls --filter name=transportobs-mgmt
+docker network ls
+ip route
+
+docker build -t transport-observability-lab:network network-lab
+sudo -A containerlab deploy -t network-lab/transport.clab.yml
+
+# Delay and randomly drop packets leaving path A only.
+sudo -A containerlab tools netem set -n clab-transportobs-site -i eth1 --delay 80ms --loss 30
+node network-lab/experiment.mjs
+```
+
+The experiment checks the two fixed container names and their ownership label,
+requires the test destination's route to start on A, and measures 20 ICMP
+requests through the active destination and 20 to B's directly connected peer.
+It changes the test destination route to B only if A is degraded and the B probe
+has lower loss and RTT. It then probes the destination over B and keeps B only
+if both loss and average RTT are lower than the baseline; otherwise it restores
+A. A partial failure after a route change also attempts restoration. No host
+routes or routes outside the named site container are changed.
+
+To try rollback, first restore the test route after a successful trial, then run:
+
+```sh
+docker exec clab-transportobs-site ip route replace 10.77.0.2/32 via 10.77.1.2 dev eth1
+node network-lab/experiment.mjs --fail-after-switch
+```
+
+This option adds 100 ms delay and 50% loss on B after switching. The result is
+probabilistic; a particular sample may not reflect the configured percentages.
+It leaves the B impairment in place, even after rollback. Clear it before
+repeating with `sudo -A containerlab tools netem set -n clab-transportobs-site -i eth2`.
+Each `netem set` replaces **all** impairments on that interface. Do not interrupt
+an in-progress experiment: a killed process cannot execute rollback. If needed,
+check and restore the route with the command above.
+
+Only when finished, destroy this lab using its exact topology:
+
+```sh
+sudo -A containerlab destroy -t network-lab/transport.clab.yml --cleanup
+```
+
+The fixed ownership label and names are accident guards, not authentication.
+Only the designated test containers are appropriate targets. This is a
+point-to-point packet experiment, not a radio simulation, a traffic generator
+under load, or a production routing protocol. It does not automatically
+monitor traffic continuously, and twenty probes are not enough to establish
+network reliability. The baseline uses the common destination and the backup
+probe its link peer, so they are not identical end-to-end paths. A missing RTT
+or an unhealthy backup prevents a trial rather than being treated as success.
 
 ## Optional: connect di-agent
 
@@ -101,5 +178,7 @@ npm test
 
 Tests cover the recommendation and guards, successful verification, failed
 trial rollback, stale-data rollback, HTTP controls, and the bridge's wire
-format and explicit errors. The bridge tests use a mock HTTP response; running
+format and explicit errors. Network-experiment unit tests cover ping parsing,
+recommendation and ownership guards; the real packet exercise above is a
+separate integration check. The bridge tests use a mock HTTP response; running
 the optional integration above is a separate check against a real di-agent.
