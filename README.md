@@ -15,6 +15,11 @@ the simulator uses AI/ML. An optional [di-agent](https://github.com/DiyazY/di-ag
 bridge sends synthetic link observations to its semantic map to explore
 statistical relationships; the lab does not use them to make decisions.
 
+The optional Kubernetes deployment adds a separate synthetic domain-telemetry
+service and a same-pod di-agent sidecar. Its domain telemetry is independent
+of the dashboard's original simulated paths. The two simulated IP backhaul
+paths represent fiber and microwave media; neither substitutes for fronthaul.
+
 ## Run
 
 Requires Node.js 22 or newer; no packages or installation are needed.
@@ -57,7 +62,8 @@ simulated selected path.
 This separate CLI experiment uses [Containerlab](https://containerlab.dev/)
 and Linux netem to connect two isolated Linux containers by two veth links.
 It sends real ICMP probes through those links. It does **not** feed measurements
-into the dashboard or di-agent; the dashboard stays in synthetic mode.
+into the dashboard by default. An optional forwarding step below publishes
+measured probe results to di-agent; the dashboard stays in synthetic mode.
 
 Prerequisites: Linux with netem support, Node 22+, Docker, Containerlab (tested
 with 0.83.0), and permission to run Containerlab as root. The image build
@@ -87,6 +93,26 @@ sudo -A containerlab deploy -t network-lab/transport.clab.yml
 sudo -A containerlab tools netem set -n clab-transportobs-site -i eth1 --delay 80ms --loss 30
 node network-lab/experiment.mjs
 ```
+
+To additionally forward measured probe results to the Kubernetes di-agent,
+first deploy the Kubernetes lab below and run `kubectl port-forward` for the
+domain telemetry pod's port `8080:8080` on loopback. Obtain the pod's node name
+from `kubectl get pod -n transport-observability-demo -l app=domain-telemetry
+-o wide`. Then run the experiment with:
+
+```sh
+PACKET_AGENT_URL=http://127.0.0.1:8080 PACKET_AGENT_NODE_ID=YOUR_NODE_NAME \
+  node network-lab/experiment.mjs
+```
+
+The bridge publishes loss and available RTT as `link:packet-a` and
+`link:packet-b`, distinct from synthetic domain subjects. The B pre-switch
+probe targets B's peer, whereas the post-switch probe targets the common
+destination. A bridge failure is reported explicitly; post-switch publication
+happens only after the keep/rollback decision. The route experiment does not
+replay or fabricate missing observations. These probes are measured in the
+separate Docker lab and assigned to the agent's node ID for ingestion; they do
+not represent packets measured on that Kubernetes node.
 
 The experiment checks the two fixed container names and their ownership label,
 requires the test destination's route to start on A, and measures 20 ICMP
@@ -169,6 +195,90 @@ assuming a relationship was found. Correlation is not causation. The agent
 models these synthetic link subjects within its own node-local map; it is not
 a network-wide topology or route controller. Refer to the di-agent checkout's
 documentation for its current API and review behavior.
+
+## Kubernetes multi-domain and pod-metric experiment
+
+This deployment is for a **disposable, trusted cluster**, not production. It
+has a dashboard Deployment, a domain-telemetry Deployment and a di-agent
+sidecar in the telemetry pod. The sidecar only listens on pod-local loopback;
+it reads the node cgroup tree and pod logs through read-only host mounts, does
+not enable relief, and keeps no state after restart. The telemetry service and
+dashboard listen inside the cluster without authentication; use port-forward
+and do not expose them publicly. The agent can observe other pods on its node,
+and its insights are available through the unauthenticated domain and dashboard
+services. Do not deploy on a cluster with sensitive workloads or untrusted
+users. The telemetry pod performs a bounded synthetic
+CPU workload to provide a varying `telemetry_work_ms` metric, submitted with
+its actual Kubernetes pod UID and node name so the agent can compare it with
+that pod's cgroup readings. This is a demonstration workload, not production
+traffic.
+
+The domain service emits synthetic optical received power for fronthaul,
+microwave signal/capacity for backhaul and IP utilization/loss. A separate
+independent control waveform helps reveal spurious correlations. Values are
+generated, not readings of optical or microwave hardware; some share a common
+synthetic driver by construction. The topology and original route selector in
+the dashboard are not driven by these domain readings. IP is a layer over a
+medium; the A/B selector changes the simulated IP backhaul, not optical
+fronthaul.
+
+Example using a **dedicated** kind cluster and its own kubeconfig, after
+checking that the cluster name is unused:
+
+```sh
+kind get clusters
+kind create cluster --name transport-demo --kubeconfig /tmp/transport-demo-kubeconfig --config deploy/kind.yaml
+export KUBECONFIG=/tmp/transport-demo-kubeconfig
+docker build -t transport-observability-lab:dev .
+# Build the current di-agent checkout with its documented Go environment.
+mkdir -p /tmp/transport-agent-image
+(cd ../di-agent/semantic-map/go && CGO_ENABLED=0 go build -o /tmp/transport-agent-image/di-agent ./cmd/agent)
+docker build -f deploy/agent.Dockerfile -t transport-lab-agent:dev /tmp/transport-agent-image
+kind load docker-image --name transport-demo transport-observability-lab:dev transport-lab-agent:dev
+kubectl apply -f deploy/kubernetes.yaml
+kubectl -n transport-observability-demo rollout status deployment/domain-telemetry
+kubectl -n transport-observability-demo rollout status deployment/dashboard
+kubectl -n transport-observability-demo port-forward svc/dashboard 8787:8787
+```
+
+Open <http://127.0.0.1:8787> and inspect **Optical, microwave and IP** and
+**Inspect domain and pod correlations**. Each agent map is node-local: the
+sidecar and domain service share a pod and therefore a node. Read the returned
+`owner`, `properties`, `discovery`, and candidate evidence; discovery is not
+guaranteed, and the default requires at least 30 varied paired observations
+plus statistical gates. Missing, stale, rejected or not-yet-tested evidence
+is not a zero or proof that no relationship exists. Candidate correlations do
+not establish causation; the synthetic ground truth and control are visible for
+comparison. Do not mix samples from different Kubernetes nodes under one node
+ID. The host mounts assume Linux cgroup v2 and a `kubepods` or
+`kubepods.slice` directory immediately under the mounted cgroup root; a
+particular cluster/runtime may require different read permissions or have an
+unsupported layout. The included kind configuration puts the pod cgroups at
+that location; kind's default nested `kubelet.slice` layout is not recognized
+by the agent. Do not alter an existing cluster's cgroup configuration for this
+demo.
+
+On an existing trusted VM cluster with containerd, the locally built images
+must be imported into every eligible worker before applying the manifest, or
+published to a registry accessible by the workers. For example, with
+passwordless SSH and sudo already configured on each worker:
+
+```sh
+docker save transport-observability-lab:dev transport-lab-agent:dev \
+  | ssh USER@WORKER 'sudo -A ctr -n k8s.io images import -'
+```
+
+Repeat for each eligible worker. Confirm the Kubernetes context and that the
+`transport-observability-demo` namespace does not already exist before applying
+the manifest. The test on Ubuntu VM workers used cgroup v2 and containerd;
+the dashboard and telemetry pods ran on different workers. Image imports
+remain in each worker's containerd cache.
+
+Use the exact isolated cluster name when finished: `kind delete cluster --name
+transport-demo --kubeconfig /tmp/transport-demo-kubeconfig`. Never point these
+commands at an unrelated cluster. Keep the port-forward attached only while
+using it. The deployment does not apply network changes to the Kubernetes
+cluster; packet routing actions remain in the separate Containerlab experiment.
 
 ## Verify
 
