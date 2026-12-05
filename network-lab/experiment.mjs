@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { AgentBridge } from '../src/di-agent.mjs';
 
 const exec = promisify(execFile);
 const SITE = 'clab-transportobs-site';
@@ -70,11 +72,27 @@ export function assess(baseline, backup) {
   return { eligible: true, reason: 'Backup probe is healthier on both measures.' };
 }
 
-export async function runExperiment({ failAfterSwitch = false } = {}) {
+export async function publishProbe(agent, nodeId, path, probe, at = Date.now()) {
+  const timestamp = Math.floor(at / 1000);
+  const subject = `link:packet-${path.toLowerCase()}`;
+  const values = [['probe_loss_ratio', probe.loss, 'share', [0, 1]]];
+  if (probe.rttMs !== null) values.push(['probe_rtt_ms', probe.rttMs, 'ms', [0, 1000]]);
+  for (const [metric_type, value, unit, range] of values) {
+    const event_id = createHash('sha256').update(`packet-probe|${nodeId}|${subject}|${metric_type}|${timestamp}`).digest('hex').slice(0, 16);
+    await agent.request('/ingest-sample', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ node_id: nodeId, subject, metric_type, value, unit, range, timestamp_unix: timestamp, event_id }),
+    });
+  }
+}
+
+export async function runExperiment({ failAfterSwitch = false, agent = null, nodeId = '' } = {}) {
   await assertOwned();
   if (await route() !== 'A') throw new Error('Expected the dedicated destination route to start on A; restore it first.');
   const baseline = await ping(DESTINATION);
+  if (agent) await publishProbe(agent, nodeId, 'A', baseline);
   const backup = await ping('10.77.2.2');
+  if (agent) await publishProbe(agent, nodeId, 'B', backup);
   const recommendation = assess(baseline, backup);
   console.log(JSON.stringify({ baseline, backup, recommendation }, null, 2));
   if (!recommendation.eligible) throw new Error('No safe route trial: ' + recommendation.reason);
@@ -82,11 +100,12 @@ export async function runExperiment({ failAfterSwitch = false } = {}) {
   if (await route() !== 'A') throw new Error('Test route changed during probing; refusing the trial.');
   let switched = false;
   let kept = false;
+  let observed;
   try {
     switched = true;
     await setRoute('B');
     if (failAfterSwitch) await site('tc', 'qdisc', 'replace', 'dev', 'eth2', 'root', 'netem', 'delay', '100ms', 'loss', '50%');
-    const observed = await ping(DESTINATION);
+    observed = await ping(DESTINATION);
     kept = observed.rttMs !== null && observed.loss < baseline.loss && observed.rttMs < baseline.rttMs;
     console.log(JSON.stringify({ route: 'B', observed, verdict: kept ? 'keep' : 'rollback' }, null, 2));
   } finally {
@@ -95,6 +114,7 @@ export async function runExperiment({ failAfterSwitch = false } = {}) {
       console.log('Restored the dedicated destination route to A.');
     }
   }
+  if (agent) await publishProbe(agent, nodeId, 'B', observed);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -103,9 +123,22 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.error('Usage: node network-lab/experiment.mjs [--fail-after-switch]');
     process.exitCode = 2;
   } else {
-    runExperiment({ failAfterSwitch: args.length === 1 }).catch((error) => {
-      console.error(`Experiment failed: ${error.message}`);
-      process.exitCode = 1;
-    });
+    const url = process.env.PACKET_AGENT_URL;
+    const nodeId = process.env.PACKET_AGENT_NODE_ID;
+    if (!!url !== !!nodeId) {
+      console.error('PACKET_AGENT_URL and PACKET_AGENT_NODE_ID must be set together');
+      process.exitCode = 2;
+    } else {
+      let agent;
+      try {
+        agent = url ? new AgentBridge(url, nodeId) : null;
+      } catch (error) {
+        console.error(error.message); process.exitCode = 2;
+      }
+      if (!process.exitCode) runExperiment({ failAfterSwitch: args.length === 1, agent, nodeId }).catch((error) => {
+        console.error(`Experiment failed: ${error.message}`);
+        process.exitCode = 1;
+      });
+    }
   }
 }
