@@ -35,12 +35,19 @@
       <div class="network">
         <div class="endpoint">Cell-site<br>gateway</div>
         <div class="paths">
-          <article class="path" id="pathA"><div class="path-head"><strong>PATH A</strong><span id="statusA"></span></div><div class="stats" id="statsA"></div></article>
-          <article class="path" id="pathB"><div class="path-head"><strong>PATH B</strong><span id="statusB"></span></div><div class="stats" id="statsB"></div></article>
+          <article class="path" id="pathA"><div class="path-head"><strong>PATH A · IP OVER FIBER</strong><span id="statusA"></span></div><div class="stats" id="statsA"></div></article>
+          <article class="path" id="pathB"><div class="path-head"><strong>PATH B · IP OVER MICROWAVE</strong><span id="statusB"></span></div><div class="stats" id="statsB"></div></article>
         </div>
         <div class="endpoint">Core<br>gateway</div>
       </div>
-      <p class="muted">Synthetic link measurements; delay is a simplified round-trip estimate, not a radio or optical model.</p>
+      <p class="muted">Equivalent simulated IP backhaul paths; this switch does not replace optical fronthaul. Delay is a simplified round-trip estimate.</p>
+    </section>
+    <section class="panel">
+      <p class="eyebrow">KUBERNETES DOMAIN TELEMETRY</p><h2>Optical, microwave and IP</h2>
+      <p class="muted">Synthetic domain data; IP uses the underlying media. This is separate from the path simulator above.</p>
+      <pre id="domains">Domain service is not configured.</pre>
+      <button id="domain-insights" class="secondary">Inspect domain and pod correlations</button>
+      <pre id="domain-data">Candidates are associations, not proof of cause.</pre>
     </section>
     <div class="grid">
       <section class="panel">

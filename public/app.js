@@ -59,6 +59,22 @@ async function refresh() {
   }
 }
 
+async function refreshDomains() {
+  try {
+    const data = await request('/api/domains');
+    $('domains').textContent = JSON.stringify(data, null, 2);
+  } catch (error) {
+    $('domains').textContent = error.message;
+  }
+}
+
+$('domain-insights').addEventListener('click', async () => {
+  try {
+    $('domain-data').textContent = JSON.stringify(await request('/api/domain-insights'), null, 2);
+  } catch (error) {
+    $('domain-data').textContent = error.message;
+  }
+});
 $('scenario').addEventListener('change', (event) => post('/api/scenario', { scenario: event.target.value }));
 $('pause').addEventListener('click', () => post('/api/pause', { paused: !latest.paused }));
 $('apply').addEventListener('click', () => post('/api/apply'));
@@ -72,4 +88,6 @@ $('insights').addEventListener('click', async () => {
   }
 });
 await refresh();
+await refreshDomains();
 setInterval(refresh, 2000);
+setInterval(refreshDomains, 5000);

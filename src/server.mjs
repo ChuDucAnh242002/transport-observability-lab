@@ -28,7 +28,7 @@ async function body(req) {
   return parsed;
 }
 
-export function createLabServer({ lab = new TransportLab(), bridge = null } = {}) {
+export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null } = {}) {
   const server = http.createServer(async (req, res) => {
     res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     res.setHeader('x-content-type-options', 'nosniff');
@@ -47,6 +47,16 @@ export function createLabServer({ lab = new TransportLab(), bridge = null } = {}
           json(res, 200, await bridge.insights());
         } catch (error) {
           json(res, 502, { error: `di-agent insights unavailable: ${error.message}` });
+        }
+      } else if (req.method === 'GET' && ['/api/domains', '/api/domain-insights'].includes(url.pathname)) {
+        if (!domainURL) return json(res, 503, { error: 'Domain service is disabled' });
+        try {
+          const path = url.pathname === '/api/domains' ? '/domains' : '/insights';
+          const response = await fetch(`${domainURL}${path}`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          json(res, 200, await response.json());
+        } catch (error) {
+          json(res, 502, { error: `Domain service unavailable: ${error.message}` });
         }
       } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset'].includes(url.pathname)) {
         const origin = req.headers.origin;
@@ -74,8 +84,11 @@ async function main() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT must be an integer from 1 to 65535');
   const lab = new TransportLab();
   const bridge = process.env.DI_AGENT_URL ? new AgentBridge(process.env.DI_AGENT_URL, process.env.DI_AGENT_NODE_ID) : null;
-  const server = createLabServer({ lab, bridge });
-  server.listen(port, '127.0.0.1', () => console.log(`Transport lab: http://127.0.0.1:${port}`));
+  const domainURL = process.env.DOMAIN_SERVICE_URL ?? null;
+  if (domainURL && domainURL !== 'http://domain-telemetry:9091') throw new Error('DOMAIN_SERVICE_URL must be the dedicated lab service URL');
+  const server = createLabServer({ lab, bridge, domainURL });
+  const host = process.env.LAB_BIND === 'cluster' ? '0.0.0.0' : '127.0.0.1';
+  server.listen(port, host, () => console.log(`Transport lab listening on ${host}:${port}`));
   const timer = setInterval(() => {
     const snapshot = lab.tick();
     if (bridge && !snapshot.paused) void bridge.publish(snapshot);
