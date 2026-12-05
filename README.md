@@ -22,6 +22,15 @@ paths represent fiber and microwave media; neither substitutes for fronthaul.
 A second, separate deployment runs optical, microwave and IP simulators in
 individual pods with individual agent sidecars.
 
+## Repository layout
+
+- `src/`: dashboard server, simulators and di-agent bridge.
+- `public/`: dashboard assets.
+- `deploy/`: Kubernetes manifests and agent image definition.
+- `network-lab/`: isolated Containerlab topology and packet experiment.
+- `test/`: Node.js tests.
+- `di-agent.example.yaml`: configuration for the optional local bridge.
+
 ## Run
 
 Requires Node.js 22 or newer; no packages or installation are needed.
