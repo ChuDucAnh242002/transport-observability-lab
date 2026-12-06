@@ -36,6 +36,7 @@ test('domain proxy forwards observations and reports upstream failures', async (
       res.end();
     }
   });
+
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
   t.after(() => upstream.close());
@@ -48,4 +49,23 @@ test('domain proxy forwards observations and reports upstream failures', async (
   const response = await fetch(`${base}/api/domain-insights`);
   assert.equal(response.status, 502);
   assert.match((await response.json()).error, /HTTP 503/);
+});
+
+test('built frontend assets are served with narrow tile access and missing assets return 404', async (t) => {
+  const server = createLabServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const response = await fetch(`${base}/`);
+  const csp = response.headers.get('content-security-policy');
+  assert.match(csp, /img-src 'self' https:\/\/tile\.openstreetmap\.org/);
+  assert.match(csp, /script-src 'self'/);
+  const html = await response.text();
+  const paths = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);
+  assert.ok(paths.some((path) => path.endsWith('.js')));
+  assert.ok(paths.some((path) => path.endsWith('.css')));
+  for (const path of paths) assert.equal((await fetch(base + path)).status, 200);
+  assert.equal((await fetch(`${base}/assets/not-found.js`)).status, 404);
+  assert.equal((await fetch(`${base}/assets/%2e%2e/package.json`)).status, 404);
 });

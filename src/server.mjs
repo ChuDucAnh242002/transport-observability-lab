@@ -3,14 +3,10 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { TransportLab } from './simulator.mjs';
 import { AgentBridge } from './di-agent.mjs';
-import { collectDomains, createScenarioStore, topology } from './distributed.mjs';
+import { collectDomains, topology } from './distributed.mjs';
 
-const assets = new Map([
-  ['/', ['index.html', 'text/html; charset=utf-8']],
-  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
-  ['/style.css', ['style.css', 'text/css; charset=utf-8']],
-]);
-const publicDir = new URL('../public/', import.meta.url);
+const distDir = new URL('../dist/', import.meta.url);
+const assetTypes = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', png: 'image/png' };
 
 function json(res, status, value) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -30,16 +26,22 @@ async function body(req) {
 }
 
 export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null } = {}) {
-  const domainScenario = createScenarioStore();
   const server = http.createServer(async (req, res) => {
-    res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; img-src 'self' https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     res.setHeader('x-content-type-options', 'nosniff');
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (req.method === 'GET' && assets.has(url.pathname)) {
-        const [file, type] = assets.get(url.pathname);
-        const content = await readFile(new URL(file, publicDir));
-        res.writeHead(200, { 'content-type': type, 'cache-control': 'no-store' });
+      const asset = /^\/assets\/([a-zA-Z0-9_-]+\.(js|css|png))$/.exec(url.pathname);
+      if (req.method === 'GET' && (url.pathname === '/' || asset)) {
+        const file = asset ? `assets/${asset[1]}` : 'index.html';
+        let content;
+        try {
+          content = await readFile(new URL(file, distDir));
+        } catch (error) {
+          if (error.code === 'ENOENT') return json(res, 404, { error: 'Frontend asset not found; run npm run build' });
+          throw error;
+        }
+        res.writeHead(200, { 'content-type': asset ? assetTypes[asset[2]] : 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(content);
       } else if (req.method === 'GET' && url.pathname === '/api/state') {
         json(res, 200, { ...lab.snapshot(), bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
@@ -53,7 +55,10 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
       } else if (req.method === 'GET' && ['/api/domain-topology', '/api/domain-scenario', '/api/distributed-domains', '/api/distributed-insights'].includes(url.pathname)) {
         if (!distributedURLs) return json(res, 503, { error: 'Distributed domains are disabled' });
         if (url.pathname === '/api/domain-topology') return json(res, 200, topology);
-        if (url.pathname === '/api/domain-scenario') return json(res, 200, domainScenario.get());
+        if (url.pathname === '/api/domain-scenario') {
+          const state = lab.snapshot();
+          return json(res, 200, { name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample });
+        }
         const path = url.pathname === '/api/distributed-domains' ? '/observation' : '/insights';
         json(res, 200, await collectDomains(distributedURLs, path));
       } else if (req.method === 'GET' && ['/api/domains', '/api/domain-insights'].includes(url.pathname)) {
@@ -74,7 +79,9 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         const input = await body(req);
         if (url.pathname === '/api/domain-scenario') {
           if (!distributedURLs) return json(res, 503, { error: 'Distributed domains are disabled' });
-          return json(res, 200, domainScenario.set(input.scenario));
+          lab.setScenario(input.scenario);
+          const state = lab.snapshot();
+          return json(res, 200, { name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample });
         }
         if (url.pathname === '/api/scenario') lab.setScenario(input.scenario);
         if (url.pathname === '/api/pause') lab.setPaused(input.paused);

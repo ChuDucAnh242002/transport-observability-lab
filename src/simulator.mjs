@@ -1,3 +1,5 @@
+import { observation, SCENARIOS } from './distributed.mjs';
+
 const FRESH_MS = 6000;
 const VERIFY_SAMPLES = 3;
 const VERIFY_TIMEOUT_MS = 10000;
@@ -10,9 +12,11 @@ export class TransportLab {
   constructor(clock = Date.now) {
     this.clock = clock;
     this.scenario = 'normal';
+    this.revision = 0;
     this.route = 'A';
     this.tickNumber = 0;
     this.measurements = null;
+    this.domainSample = null;
     this.paused = false;
     this.trial = null;
     this.events = [];
@@ -25,11 +29,13 @@ export class TransportLab {
   }
 
   setScenario(name) {
-    if (!['normal', 'degraded', 'backup-unavailable', 'rollback'].includes(name)) {
+    if (!SCENARIOS.includes(name)) {
       throw new Error('Unknown scenario');
     }
     if (this.trial) throw new Error('Finish the active trial before changing scenario');
+    if (this.paused) throw new Error('Resume telemetry before changing scenario');
     this.scenario = name;
+    this.revision++;
     this.record(`Scenario changed to ${name}`);
     this.tick();
   }
@@ -45,6 +51,7 @@ export class TransportLab {
     if (this.trial) throw new Error('Finish the active trial before resetting');
     this.route = 'A';
     this.scenario = 'normal';
+    this.revision++;
     this.paused = false;
     this.tickNumber = 0;
     this.events = [];
@@ -56,59 +63,79 @@ export class TransportLab {
     const now = this.clock();
     if (!this.paused) {
       this.tickNumber++;
-      const load = (Math.sin(this.tickNumber * 1.7) + 1) / 2;
-      const fault = this.scenario !== 'normal';
-      const afterSwitchFault = this.scenario === 'rollback' && this.route === 'B';
-      this.measurements = {
-        A: {
-          at: now, available: true,
-          utilization: rounded(0.35 + load * 0.35),
-          loss: rounded(fault ? 0.025 + load * 0.025 : 0.001 + load * 0.002),
-          delayMs: rounded(fault ? 65 + load * 25 : 16 + load * 4),
-        },
-        B: {
-          at: now, available: this.scenario !== 'backup-unavailable',
-          utilization: rounded(0.2 + load * 0.15),
-          loss: rounded(afterSwitchFault ? 0.12 + load * 0.02 : 0.002 + load * 0.001),
-          delayMs: rounded(afterSwitchFault ? 110 + load * 10 : 20 + load * 3),
-        },
-      };
+      this.sample(now);
     }
+    const previousRoute = this.route;
     this.verify(now);
+    if (!this.paused && this.route !== previousRoute) this.sample(now);
     return this.snapshot(now);
+  }
+
+  sample(now) {
+    const load = (Math.sin(this.tickNumber * 1.7) + 1) / 2;
+    const aFault = ['degraded', 'backup-unavailable', 'rollback'].includes(this.scenario) ||
+      (this.scenario === 'ip-fault' && this.route === 'A');
+    const microwave = observation('microwave', this.scenario, now, this.route);
+    const microwaveFault = microwave.capacity_mbps < 100;
+    const ipFaultOnB = this.scenario === 'ip-fault' && this.route === 'B';
+    this.measurements = {
+      A: {
+        at: now, available: true, utilization: rounded(0.35 + load * 0.35),
+        loss: rounded(aFault ? 0.025 + load * 0.025 : 0.001 + load * 0.002),
+        delayMs: rounded(aFault ? 65 + load * 25 : 16 + load * 4),
+      },
+      B: {
+        at: now, available: this.scenario !== 'backup-unavailable', utilization: rounded(0.2 + load * 0.15),
+        loss: rounded(ipFaultOnB ? 0.12 + load * 0.02 : microwaveFault ? 0.02 + (130 - microwave.capacity_mbps) * 0.001 + load * 0.01 : 0.002 + load * 0.001),
+        delayMs: rounded(ipFaultOnB ? 110 + load * 10 : microwaveFault ? 55 + (130 - microwave.capacity_mbps) * 0.8 + load * 10 : 20 + load * 3),
+      },
+    };
+    this.domainSample = {
+      at: now, scenario: { name: this.scenario, revision: this.revision }, route: this.route,
+      metrics: {
+        optical: observation('optical', this.scenario, now, this.route),
+        microwave,
+        ip: observation('ip', this.scenario, now, this.route, this.measurements),
+      },
+    };
   }
 
   recommendation(now = this.clock()) {
     if (this.trial) return { eligible: false, reason: 'A route trial is being verified.' };
-    if (this.route !== 'A') return { eligible: false, reason: 'Traffic is already on path B.' };
     if (this.paused) return { eligible: false, reason: 'Telemetry is paused.' };
-    const a = this.measurements?.A;
-    const b = this.measurements?.B;
-    if (!fresh(a, now) || !fresh(b, now)) return { eligible: false, reason: 'Telemetry is stale or missing.' };
-    if (!degraded(a)) return { eligible: false, reason: 'Path A is not degraded.' };
-    if (degraded(b)) return { eligible: false, reason: 'Path B is unavailable or degraded.' };
-    if (b.loss >= a.loss || b.delayMs >= a.delayMs) {
-      return { eligible: false, reason: 'Path B does not improve both loss and delay.' };
+    const from = this.route;
+    const to = from === 'A' ? 'B' : 'A';
+    const active = this.measurements?.[from];
+    const alternative = this.measurements?.[to];
+    if (!fresh(active, now) || !fresh(alternative, now)) return { eligible: false, reason: 'Telemetry is stale or missing.' };
+    if (!degraded(active)) return { eligible: false, reason: `Path ${from} is not degraded.` };
+    if (degraded(alternative)) return { eligible: false, reason: `Path ${to} is unavailable or degraded.` };
+    if (alternative.loss >= active.loss || alternative.delayMs >= active.delayMs) {
+      return { eligible: false, reason: `Path ${to} does not improve both loss and delay.` };
     }
-    return { eligible: true, reason: 'Path A is degraded; path B has lower simulated loss and delay.', from: 'A', to: 'B' };
+    return { eligible: true, reason: `Path ${from} is degraded; path ${to} has lower simulated loss and delay.`, from, to };
   }
 
   apply() {
     const now = this.clock();
     const recommendation = this.recommendation(now);
     if (!recommendation.eligible) throw new Error(recommendation.reason);
-    const baseline = { ...this.measurements.A };
-    this.route = 'B';
-    this.trial = { from: 'A', to: 'B', startedAt: now, baseline, samples: [] };
-    this.record('Applied simulated route A → B; verifying', { baseline });
+    const { from, to } = recommendation;
+    const baseline = { ...this.measurements[from] };
+    this.route = to;
+    this.revision++;
+    this.trial = { from, to, startedAt: now, baseline, samples: [] };
+    this.sample(now);
+    this.record(`Applied simulated route ${from} → ${to}; verifying`, { baseline });
   }
 
   verify(now) {
     if (!this.trial) return;
     const trial = this.trial;
-    const current = this.measurements?.B;
+    const current = this.measurements?.[trial.to];
     if (now - trial.startedAt >= VERIFY_TIMEOUT_MS || !fresh(current, now) || !current.available) {
       this.route = trial.from;
+      this.revision++;
       this.trial = null;
       this.record('Rolled back: verification timed out or telemetry became stale or unavailable');
       return;
@@ -119,18 +146,21 @@ export class TransportLab {
     const mean = (key) => trial.samples.reduce((sum, s) => sum + s[key], 0) / trial.samples.length;
     const observed = { loss: rounded(mean('loss')), delayMs: rounded(mean('delayMs')) };
     const kept = observed.loss < trial.baseline.loss && observed.delayMs < trial.baseline.delayMs;
-    if (!kept) this.route = trial.from;
+    if (!kept) {
+      this.route = trial.from;
+      this.revision++;
+    }
     this.trial = null;
-    this.record(kept ? 'Kept simulated route B: loss and delay improved' : 'Rolled back: loss or delay did not improve', {
+    this.record(kept ? `Kept simulated route ${trial.to}: loss and delay improved` : 'Rolled back: loss or delay did not improve', {
       baseline: trial.baseline, observed, samples: trial.samples.length,
     });
   }
 
   snapshot(now = this.clock()) {
     return {
-      scenario: this.scenario, route: this.route, paused: this.paused,
+      scenario: this.scenario, revision: this.revision, route: this.route, paused: this.paused,
       measurements: this.measurements, fresh: !!(fresh(this.measurements?.A, now) && fresh(this.measurements?.B, now)),
-      recommendation: this.recommendation(now), trial: this.trial, events: this.events,
+      recommendation: this.recommendation(now), trial: this.trial, events: this.events, domainSample: this.domainSample,
     };
   }
 }

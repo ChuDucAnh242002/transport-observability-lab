@@ -90,3 +90,48 @@ test('cannot reset or change scenario while a trial is in progress', () => {
   assert.throws(() => lab.reset(), /active trial/);
   assert.throws(() => lab.setScenario('normal'), /active trial/);
 });
+
+test('IP fault follows the active route and the trial rolls back when it follows the switch', () => {
+  const { lab, tick } = fixture();
+  lab.setScenario('ip-fault');
+  let state = lab.snapshot();
+  assert.equal(state.domainSample.metrics.ip.loss_ratio, state.measurements.A.loss);
+  assert.equal(state.recommendation.eligible, true);
+  lab.apply();
+  state = lab.snapshot();
+  assert.equal(state.domainSample.route, 'B');
+  assert.equal(state.domainSample.scenario.revision, state.revision);
+  assert.equal(state.domainSample.metrics.ip.loss_ratio, state.measurements.B.loss);
+  assert.ok(state.measurements.B.loss > state.trial.baseline.loss);
+  tick(); tick(); tick();
+  state = lab.snapshot();
+  assert.equal(state.route, 'A');
+  assert.equal(state.domainSample.route, 'A');
+  assert.equal(state.domainSample.scenario.revision, state.revision);
+  assert.equal(state.domainSample.metrics.ip.loss_ratio, state.measurements.A.loss);
+});
+
+test('microwave fault degrades path B without changing active fiber IP', () => {
+  const { lab } = fixture();
+  lab.setScenario('microwave-only-fault');
+  const state = lab.snapshot();
+  assert.ok(state.domainSample.metrics.microwave.capacity_mbps < 100);
+  assert.ok(state.measurements.B.loss >= 0.02);
+  assert.equal(state.domainSample.metrics.ip.loss_ratio, state.measurements.A.loss);
+  lab.setPaused(true);
+  assert.throws(() => lab.setScenario('normal'), /Resume/);
+});
+
+test('a degraded active microwave path can be switched back to healthy fiber', () => {
+  const { lab, tick } = fixture();
+  lab.setScenario('degraded');
+  lab.apply();
+  tick(); tick(); tick();
+  lab.setScenario('microwave-only-fault');
+  assert.equal(lab.recommendation().to, 'A');
+  lab.apply();
+  assert.equal(lab.snapshot().route, 'A');
+  tick(); tick(); tick();
+  assert.equal(lab.snapshot().route, 'A');
+  assert.match(lab.snapshot().events[0].message, /Kept simulated route A/);
+});

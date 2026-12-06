@@ -33,6 +33,18 @@ pre { background: #0c1726; padding: 12px; border-radius: 8px; overflow: auto; ma
 .error { background: #512e36; color: #ffe4e5; padding: 12px; border-radius: 8px; }
 ol { padding-left: 22px; color: #c3d5e7; }
 li { margin-bottom: 8px; }
+.geographic-map { height: 480px; margin: 18px 0; border-radius: 10px; background: #d6e0e5; color: #172433; z-index: 0; }
+.leaflet-container a { color: #075d73; }
+.map-note { margin-top: 16px; }
+.link-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.link-buttons button[aria-pressed="true"] { border-color: #67d7ca; box-shadow: inset 0 0 0 1px #67d7ca; }
+.link-detail { border-left: 3px solid #67d7ca; padding: 8px 14px; margin: 12px 0; overflow-wrap: anywhere; }
+.link-detail p { margin: 8px 0 0; }
+.candidates { padding-left: 20px; overflow-wrap: anywhere; font-size: .85rem; }
+.candidates li { margin: 12px 0; }
+details { padding: 8px 0; }
+summary { cursor: pointer; }
+a { color: #9deee0; }
 @media (max-width: 720px) {
   header { align-items: flex-start; flex-direction: column; }
   .network { grid-template-columns: 1fr; gap: 8px; }

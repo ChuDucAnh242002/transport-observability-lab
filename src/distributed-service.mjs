@@ -4,26 +4,6 @@ import { fileURLToPath } from 'node:url';
 import { AgentBridge } from './di-agent.mjs';
 import { DOMAIN_NAMES, SCENARIOS } from './distributed.mjs';
 
-export function observation(domain, scenario, at) {
-  if (!DOMAIN_NAMES.includes(domain) || !SCENARIOS.includes(scenario)) throw new Error('Invalid domain or scenario');
-  const phase = Math.floor(at / 2000);
-  const shared = (Math.sin(phase * 0.41) + 1) / 2;
-  const optical = (Math.sin(phase * 0.23) + 1) / 2;
-  const microwave = (Math.sin(phase * 0.31) + 1) / 2;
-  const ip = (Math.sin(phase * 0.17) + 1) / 2;
-  const control = (Math.sin(phase * 0.071) + 1) / 2;
-  const fault = scenario === 'shared-fault' ? 0.5 + 0.5 * shared : 1;
-  if (domain === 'optical') return {
-    received_power_dbm: -17 + optical - (scenario === 'optical-fault' ? 8 * fault : 0),
-  };
-  if (domain === 'microwave') {
-    const degradation = ['microwave-only-fault', 'microwave-fault', 'shared-fault'].includes(scenario) ? fault : 0;
-    return { signal_dbm: -60 + 3 * microwave - 20 * degradation, capacity_mbps: 120 + 10 * microwave - 70 * degradation };
-  }
-  const degradation = ['ip-fault', 'microwave-fault', 'shared-fault'].includes(scenario) ? fault : 0;
-  return { utilization: 0.35 + 0.1 * ip, loss_ratio: 0.005 + 0.002 * ip + 0.08 * degradation, control_wave: control };
-}
-
 const definitions = {
   optical: { subject: 'link:optical-fronthaul', metrics: { received_power_dbm: ['optical_received_power_dbm', 'dBm', [-40, 0]] } },
   microwave: { subject: 'link:microwave-backhaul', metrics: {
@@ -37,13 +17,40 @@ const definitions = {
   } },
 };
 
-export function samples(domain, metrics, node, at) {
+export function samples(domain, metrics, node, at, revision = 0) {
   const { subject, metrics: specs } = definitions[domain];
   const timestamp = Math.floor(at / 1000);
   return Object.entries(specs).map(([key, [metric_type, unit, range]]) => ({
     node_id: node, subject, metric_type, value: metrics[key], unit, range, timestamp_unix: timestamp,
-    event_id: createHash('sha256').update(`distributed|${node}|${subject}|${metric_type}|${timestamp}`).digest('hex').slice(0, 16),
+    event_id: createHash('sha256').update(`distributed|${node}|${subject}|${metric_type}|${timestamp}|${revision}`).digest('hex').slice(0, 16),
   }));
+}
+
+function metricsText(domain, node, pod, current, status, now) {
+  const escape = (value) => value.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('"', '\\"');
+  const labels = `domain="${escape(domain)}",node="${escape(node)}",pod="${escape(pod)}",provenance="synthetic"`;
+  const fresh = current !== null && now - current.at >= 0 && now - current.at <= 10000;
+  const lines = [
+    '# HELP transport_observation_fresh Whether the latest synthetic observation is at most 10 seconds old.',
+    '# TYPE transport_observation_fresh gauge',
+    `transport_observation_fresh{${labels}} ${fresh ? 1 : 0}`,
+    '# HELP transport_agent_publish_success Whether the most recent di-agent publication succeeded.',
+    '# TYPE transport_agent_publish_success gauge',
+    `transport_agent_publish_success{${labels}} ${status.state === 'connected' ? 1 : 0}`,
+  ];
+  if (current) {
+    lines.push('# HELP transport_observation_timestamp_seconds Time of the last synthetic observation.',
+      '# TYPE transport_observation_timestamp_seconds gauge',
+      `transport_observation_timestamp_seconds{${labels}} ${current.at / 1000}`);
+  }
+  if (fresh) {
+    for (const [key, [metric, unit]] of Object.entries(definitions[domain].metrics)) {
+      lines.push(`# HELP transport_${metric} Synthetic ${metric} (${unit}).`,
+        `# TYPE transport_${metric} gauge`,
+        `transport_${metric}{${labels}} ${current.metrics[key]}`);
+    }
+  }
+  return lines.join('\n') + '\n';
 }
 
 export function createDistributedService({ domain, node, pod, agent, scenarioURL, fetcher = fetch, clock = Date.now }) {
@@ -58,11 +65,21 @@ export function createDistributedService({ domain, node, pod, agent, scenarioURL
       const response = await fetcher(scenarioURL, { signal: AbortSignal.timeout(3000), redirect: 'error' });
       if (!response.ok) throw new Error(`scenario: HTTP ${response.status}`);
       const scenario = await response.json();
-      if (!SCENARIOS.includes(scenario.name) || !Number.isInteger(scenario.revision)) throw new Error('Invalid scenario response');
-      const at = clock();
-      const metrics = observation(domain, scenario.name, at);
-      current = { domain, node, pod, source: `domain-${domain}`, provenance: 'synthetic', at, scenario, metrics };
-      for (const sample of samples(domain, metrics, node, at)) {
+      if (!SCENARIOS.includes(scenario.name) || !Number.isInteger(scenario.revision) || typeof scenario.paused !== 'boolean') throw new Error('Invalid scenario response');
+      if (scenario.paused) return;
+      const sample = scenario.sample;
+      const metrics = sample?.metrics?.[domain];
+      const expected = Object.keys(definitions[domain].metrics);
+      if (!sample || !Number.isFinite(sample.at) || clock() < sample.at || clock() - sample.at > 10000 ||
+          sample.scenario?.name !== scenario.name || sample.scenario?.revision !== scenario.revision ||
+          !['A', 'B'].includes(sample.route) || !metrics || expected.some((key) => !Number.isFinite(metrics[key]))) {
+        throw new Error('Invalid or stale shared simulation sample');
+      }
+      if (current?.at === sample.at && current.scenario.revision === scenario.revision && status.state === 'connected') return;
+      const { at } = sample;
+      current = { domain, node, pod, source: `domain-${domain}`, provenance: 'synthetic', at,
+        scenario: sample.scenario, route: sample.route, metrics };
+      for (const sample of samples(domain, metrics, node, at, scenario.revision)) {
         await agent.request('/ingest-sample', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sample),
         });
@@ -79,6 +96,11 @@ export function createDistributedService({ domain, node, pod, agent, scenarioURL
     try {
       if (req.method !== 'GET') { res.writeHead(405); res.end(JSON.stringify({ error: 'Method not allowed' })); return; }
       if (req.url === '/healthz') { res.end(JSON.stringify({ ok: true })); return; }
+      if (req.url === '/metrics') {
+        res.setHeader('content-type', 'text/plain; version=0.0.4; charset=utf-8');
+        res.end(metricsText(domain, node, pod, current, status, clock()));
+        return;
+      }
       if (req.url === '/observation') { res.end(JSON.stringify({ current, status })); return; }
       if (req.url === '/insights') {
         const [state, candidates] = await Promise.all([
