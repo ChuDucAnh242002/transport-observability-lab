@@ -1,0 +1,173 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: transport-prometheus-config
+  namespace: transport-distributed-demo
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+      scrape_timeout: 4s
+    scrape_configs:
+      - job_name: transport-domains
+        static_configs:
+          - targets:
+              - domain-optical:9091
+              - domain-microwave:9091
+              - domain-ip:9091
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: transport-prometheus-data
+  namespace: transport-distributed-demo
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 2Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transport-prometheus
+  namespace: transport-distributed-demo
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: transport-prometheus}}
+  template:
+    metadata: {labels: {app: transport-prometheus}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 65534}
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.54.1
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=7d
+            - --storage.tsdb.retention.size=1GB
+          ports: [{name: http, containerPort: 9090}]
+          readinessProbe: {httpGet: {path: /-/ready, port: http}}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus, readOnly: true}
+            - {name: data, mountPath: /prometheus}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+            seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: config
+          configMap: {name: transport-prometheus-config}
+        - name: data
+          persistentVolumeClaim: {claimName: transport-prometheus-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: transport-prometheus
+  namespace: transport-distributed-demo
+spec:
+  selector: {app: transport-prometheus}
+  ports: [{port: 9090, targetPort: http}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: transport-grafana-config
+  namespace: transport-distributed-demo
+data:
+  datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Transport Prometheus
+        uid: transport-prometheus
+        type: prometheus
+        access: proxy
+        url: http://transport-prometheus:9090
+        isDefault: true
+        editable: false
+  dashboard-provider.yaml: |
+    apiVersion: 1
+    providers:
+      - name: Transport Lab
+        type: file
+        disableDeletion: true
+        options:
+          path: /etc/grafana/dashboards
+  transport.json: |
+    {
+      "uid": "transport-lab",
+      "title": "Transport Telemetry",
+      "description": "Synthetic measurements only. Missing data is not zero or proof of health.",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "5s",
+      "time": {"from": "now-30m", "to": "now"},
+      "templating": {"list": [{
+        "name": "domain", "label": "Domain", "type": "custom", "query": "optical,microwave,ip",
+        "includeAll": true, "allValue": ".*", "current": {"text": "All", "value": "$__all"}
+      }]},
+      "panels": [
+        {"id": 1, "type": "timeseries", "title": "Optical received power (dBm)", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_optical_received_power_dbm{domain=~\"$domain\"}", "legendFormat": "{{domain}} · {{node}}"}]},
+        {"id": 2, "type": "timeseries", "title": "Microwave signal (dBm)", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_microwave_signal_dbm{domain=~\"$domain\"}", "legendFormat": "{{domain}} · {{node}}"}]},
+        {"id": 3, "type": "timeseries", "title": "Microwave capacity (Mbit/s)", "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_microwave_capacity_mbps{domain=~\"$domain\"}", "legendFormat": "{{domain}} · {{node}}"}]},
+        {"id": 4, "type": "timeseries", "title": "IP utilization and loss (fraction)", "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_ip_utilization{domain=~\"$domain\"}", "legendFormat": "utilization · {{node}}"}, {"expr": "transport_ip_loss_ratio{domain=~\"$domain\"}", "legendFormat": "loss · {{node}}"}]},
+        {"id": 5, "type": "timeseries", "title": "Observation freshness (1 = fresh)", "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_observation_fresh{domain=~\"$domain\"}", "legendFormat": "{{domain}} · {{node}}"}]},
+        {"id": 6, "type": "timeseries", "title": "Agent publication (1 = successful)", "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_agent_publish_success{domain=~\"$domain\"}", "legendFormat": "{{domain}} · {{node}}"}]},
+        {"id": 7, "type": "timeseries", "title": "Independent control waveform", "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_control_wave{domain=~\"$domain\"}", "legendFormat": "{{domain}} · {{node}}"}, {"expr": "transport_microwave_control_wave{domain=~\"$domain\"}", "legendFormat": "microwave agent · {{node}}"}]},
+        {"id": 8, "type": "timeseries", "title": "Microwave path B IP loss (simulated probe)", "gridPos": {"x": 12, "y": 24, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_microwave_ip_loss_ratio{domain=~\"$domain\"}", "legendFormat": "path B loss · {{node}}"}]}
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: transport-grafana
+  namespace: transport-distributed-demo
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: transport-grafana}}
+  template:
+    metadata: {labels: {app: transport-grafana}}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.2.2
+          env:
+            - {name: GF_AUTH_ANONYMOUS_ENABLED, value: "true"}
+            - {name: GF_AUTH_ANONYMOUS_ORG_ROLE, value: Viewer}
+            - {name: GF_AUTH_DISABLE_LOGIN_FORM, value: "true"}
+            - {name: GF_ANALYTICS_REPORTING_ENABLED, value: "false"}
+            - {name: GF_ANALYTICS_CHECK_FOR_UPDATES, value: "false"}
+            - {name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES, value: "false"}
+          ports: [{name: http, containerPort: 3000}]
+          readinessProbe: {httpGet: {path: /api/health, port: http}}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/grafana/provisioning/datasources/datasource.yaml, subPath: datasource.yaml, readOnly: true}
+            - {name: config, mountPath: /etc/grafana/provisioning/dashboards/dashboard-provider.yaml, subPath: dashboard-provider.yaml, readOnly: true}
+            - {name: config, mountPath: /etc/grafana/dashboards/transport.json, subPath: transport.json, readOnly: true}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+            seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: config
+          configMap: {name: transport-grafana-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: transport-grafana
+  namespace: transport-distributed-demo
+spec:
+  selector: {app: transport-grafana}
+  ports: [{port: 3000, targetPort: http}]

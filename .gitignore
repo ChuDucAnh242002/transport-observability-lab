@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+/foundry.env
+/secrets/
+*.log
+network-lab/clab-transportobs/

@@ -1,0 +1,13 @@
+node:
+  addr: 127.0.0.1:8080
+  id: transport-lab
+  ui: true
+sources:
+  collectors: []
+persist:
+  file: ""
+loops:
+  review:
+    level: suggest
+  relief:
+    enabled: false
