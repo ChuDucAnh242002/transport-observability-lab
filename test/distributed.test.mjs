@@ -143,8 +143,10 @@ test('collector publishes its domain samples and rejects a different agent owner
     scenarioURL: 'http://example.test', fetcher: async () => new Response(JSON.stringify({ name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample })),
   });
   await service.collect();
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 4);
   assert.ok(sent.every((row) => row.node_id === 'node-1' && row.subject === 'link:microwave-backhaul'));
+  assert.equal(sent.find((row) => row.metric_type === 'microwave_ip_loss_ratio').value, state.measurements.B.loss);
+  assert.equal(sent.find((row) => row.metric_type === 'microwave_control_wave').value, state.domainSample.metrics.ip.control_wave);
   service.server.listen(0, '127.0.0.1');
   await once(service.server, 'listening');
   try {
@@ -274,4 +276,54 @@ test('IP collector follows the shared active path through a trial and rollback',
   assert.equal(current.route, 'A');
   assert.equal(current.scenario.revision, lab.snapshot().revision);
   assert.equal(current.metrics.loss_ratio, lab.snapshot().measurements.A.loss);
+});
+
+test('microwave fault shares path B IP and control with the same agent before an approved rollback trial', async (t) => {
+  let now = 100000;
+  const lab = new TransportLab(() => now);
+  const dashboard = createLabServer({ lab, distributedURLs: { optical: 'http://unused', microwave: 'http://unused', ip: 'http://unused' } });
+  dashboard.listen(0, '127.0.0.1');
+  await once(dashboard, 'listening');
+  t.after(() => dashboard.close());
+  const base = `http://127.0.0.1:${dashboard.address().port}`;
+  const sent = [];
+  const service = createDistributedService({
+    domain: 'microwave', node: 'worker-2', pod: 'pod-1', clock: () => now,
+    agent: { request: async (_path, options) => { sent.push(JSON.parse(options.body)); return new Response('{}'); } },
+    scenarioURL: `${base}/api/domain-scenario`,
+  });
+  service.server.listen(0, '127.0.0.1');
+  await once(service.server, 'listening');
+  t.after(() => service.server.close());
+  const post = (path, body = {}) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  await service.collect();
+  const normal = Object.fromEntries(sent.map((s) => [s.metric_type, s.value]));
+  assert.equal((await post('/api/scenario', { scenario: 'shared-fault' })).status, 200);
+  await service.collect();
+  const fault = Object.fromEntries(sent.slice(4).map((s) => [s.metric_type, s.value]));
+  assert.ok(sent.every((s) => s.node_id === 'worker-2' && s.subject === 'link:microwave-backhaul'));
+  assert.ok(fault.microwave_capacity_mbps < normal.microwave_capacity_mbps);
+  assert.ok(fault.microwave_ip_loss_ratio > normal.microwave_ip_loss_ratio);
+  assert.equal(fault.microwave_control_wave, normal.microwave_control_wave);
+  assert.equal(fault.microwave_ip_loss_ratio, lab.snapshot().measurements.B.loss);
+  assert.equal(lab.snapshot().route, 'A');
+
+  assert.equal((await post('/api/scenario', { scenario: 'rollback' })).status, 200);
+  assert.equal(lab.snapshot().recommendation.eligible, true);
+  assert.equal(lab.snapshot().route, 'A');
+  assert.equal((await post('/api/apply')).status, 200);
+  assert.equal(lab.snapshot().route, 'B');
+  await service.collect();
+  for (let i = 0; i < 3; i++) { now += 2000; lab.tick(); await service.collect(); }
+  assert.equal(lab.snapshot().route, 'A');
+  assert.match(lab.snapshot().events[0].message, /Rolled back/);
+  assert.equal((await (await fetch(`http://127.0.0.1:${service.server.address().port}/observation`)).json()).current.scenario.revision, lab.snapshot().revision);
+
+  assert.equal((await post('/api/scenario', { scenario: 'backup-unavailable' })).status, 200);
+  const before = sent.length;
+  await service.collect();
+  assert.deepEqual(sent.slice(before).map((s) => s.metric_type).sort(), ['microwave_capacity_mbps', 'microwave_signal_dbm']);
+  const metrics = await (await fetch(`http://127.0.0.1:${service.server.address().port}/metrics`)).text();
+  assert.doesNotMatch(metrics, /transport_microwave_ip_loss_ratio\{/);
 });

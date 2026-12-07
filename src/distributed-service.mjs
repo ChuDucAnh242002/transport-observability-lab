@@ -9,6 +9,8 @@ const definitions = {
   microwave: { subject: 'link:microwave-backhaul', metrics: {
     signal_dbm: ['microwave_signal_dbm', 'dBm', [-100, -30]],
     capacity_mbps: ['microwave_capacity_mbps', 'Mbit/s', [0, 200]],
+    ip_loss_ratio: ['microwave_ip_loss_ratio', 'share', [0, 1]],
+    control_wave: ['microwave_control_wave', 'share', [0, 1]],
   } },
   ip: { subject: 'service:ip', metrics: {
     utilization: ['ip_utilization', 'share', [0, 1]],
@@ -20,7 +22,7 @@ const definitions = {
 export function samples(domain, metrics, node, at, revision = 0) {
   const { subject, metrics: specs } = definitions[domain];
   const timestamp = Math.floor(at / 1000);
-  return Object.entries(specs).map(([key, [metric_type, unit, range]]) => ({
+  return Object.entries(specs).filter(([key]) => Object.hasOwn(metrics, key)).map(([key, [metric_type, unit, range]]) => ({
     node_id: node, subject, metric_type, value: metrics[key], unit, range, timestamp_unix: timestamp,
     event_id: createHash('sha256').update(`distributed|${node}|${subject}|${metric_type}|${timestamp}|${revision}`).digest('hex').slice(0, 16),
   }));
@@ -45,6 +47,7 @@ function metricsText(domain, node, pod, current, status, now) {
   }
   if (fresh) {
     for (const [key, [metric, unit]] of Object.entries(definitions[domain].metrics)) {
+      if (!Object.hasOwn(current.metrics, key)) continue;
       lines.push(`# HELP transport_${metric} Synthetic ${metric} (${unit}).`,
         `# TYPE transport_${metric} gauge`,
         `transport_${metric}{${labels}} ${current.metrics[key]}`);
@@ -69,10 +72,15 @@ export function createDistributedService({ domain, node, pod, agent, scenarioURL
       if (scenario.paused) return;
       const sample = scenario.sample;
       const metrics = sample?.metrics?.[domain];
-      const expected = Object.keys(definitions[domain].metrics);
+      const expected = Object.keys(definitions[domain].metrics).filter((key) =>
+        domain !== 'microwave' || !['ip_loss_ratio', 'control_wave'].includes(key));
       if (!sample || !Number.isFinite(sample.at) || clock() < sample.at || clock() - sample.at > 10000 ||
           sample.scenario?.name !== scenario.name || sample.scenario?.revision !== scenario.revision ||
-          !['A', 'B'].includes(sample.route) || !metrics || expected.some((key) => !Number.isFinite(metrics[key]))) {
+          !['A', 'B'].includes(sample.route) || !metrics || expected.some((key) => !Number.isFinite(metrics[key])) ||
+          (domain === 'microwave' && (
+            (scenario.name === 'backup-unavailable'
+              ? Object.hasOwn(metrics, 'ip_loss_ratio') || Object.hasOwn(metrics, 'control_wave')
+              : !Number.isFinite(metrics.ip_loss_ratio) || !Number.isFinite(metrics.control_wave))))) {
         throw new Error('Invalid or stale shared simulation sample');
       }
       if (current?.at === sample.at && current.scenario.revision === scenario.revision && status.state === 'connected') return;

@@ -13,6 +13,7 @@ data:
     node:
       addr: "127.0.0.1:8080"
       id: ${NODE_NAME}
+      ui: true
     sources:
       interval: 2s
       collectors:
@@ -28,7 +29,7 @@ data:
       relief:
         enabled: false
       review:
-        level: suggest
+        level: rules
 ---
 apiVersion: v1
 kind: List
@@ -45,7 +46,7 @@ items:
           automountServiceAccountToken: false
           containers:
             - name: telemetry
-              image: transport-observability-lab:unified-20261206
+              image: transport-observability-lab:discovery-20261206
               imagePullPolicy: IfNotPresent
               command: ["node", "src/distributed-service.mjs"]
               env:
@@ -140,7 +141,7 @@ items:
           automountServiceAccountToken: false
           containers:
             - name: dashboard
-              image: transport-observability-lab:unified-20261206
+              image: transport-observability-lab:discovery-20261206
               imagePullPolicy: IfNotPresent
               env:
                 - {name: LAB_BIND, value: cluster}

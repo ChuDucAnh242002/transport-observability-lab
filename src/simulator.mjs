@@ -90,12 +90,19 @@ export class TransportLab {
         delayMs: rounded(ipFaultOnB ? 110 + load * 10 : microwaveFault ? 55 + (130 - microwave.capacity_mbps) * 0.8 + load * 10 : 20 + load * 3),
       },
     };
+    const ip = observation('ip', this.scenario, now, this.route, this.measurements);
     this.domainSample = {
       at: now, scenario: { name: this.scenario, revision: this.revision }, route: this.route,
       metrics: {
         optical: observation('optical', this.scenario, now, this.route),
-        microwave,
-        ip: observation('ip', this.scenario, now, this.route, this.measurements),
+        microwave: {
+          ...microwave,
+          ...(this.measurements.B.available ? {
+            ip_loss_ratio: this.measurements.B.loss,
+            control_wave: ip.control_wave,
+          } : {}),
+        },
+        ip,
       },
     };
   }
