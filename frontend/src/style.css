@@ -44,6 +44,11 @@ li { margin-bottom: 8px; }
 .candidates li { margin: 12px 0; }
 details { padding: 8px 0; }
 summary { cursor: pointer; }
+.experiment-evidence { margin-top: 20px; border-top: 1px solid #435671; padding-top: 16px; }
+.experiment-evidence h3 { font-size: 1rem; }
+.workflow-evidence { border-left: 3px solid #67d7ca; padding-left: 14px; margin: 16px 0; }
+.workflow-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.panel h3 { font-size: 1rem; }
 a { color: #9deee0; }
 @media (max-width: 720px) {
   header { align-items: flex-start; flex-direction: column; }

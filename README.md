@@ -241,8 +241,9 @@ The manifests require Linux nodes with cgroup v2, readable pod logs, and a
 `kubepods` or `kubepods.slice` directory immediately under `/sys/fs/cgroup`.
 The agent may not recognize other layouts or may need different read
 permissions. Cluster DNS and service networking must work. Sidecars listen on
-pod-local loopback, use suggestion-only review, and do not enable relief or
-persist their state.
+pod-local loopback, use rules-based review, and do not enable relief or persist
+their state. Qualifying persistent correlations can be confirmed automatically
+as associations, not causal relationships; they do not drive route decisions.
 
 ### 1. Check the cluster
 
@@ -266,7 +267,7 @@ use that checkout's Go environment if needed. The static build is required by
 the agent image.
 
 ```sh
-docker build -t transport-observability-lab:unified-20261206 .
+docker build -t transport-observability-lab:discovery-20261206 .
 docker build -t transport-observability-lab:dev .
 AGENT_BUILD_DIR=$(mktemp -d)
 (cd ../di-agent/semantic-map/go && CGO_ENABLED=0 go build -o "$AGENT_BUILD_DIR/di-agent" ./cmd/agent)
@@ -281,7 +282,7 @@ example requires SSH access and passwordless sudo already configured on that
 worker; replace `USER@WORKER` and repeat for every eligible worker:
 
 ```sh
-docker save transport-observability-lab:unified-20261206 transport-observability-lab:dev transport-lab-agent:dev \
+docker save transport-observability-lab:discovery-20261206 transport-observability-lab:dev transport-lab-agent:dev \
   | ssh USER@WORKER 'sudo -A ctr -n k8s.io images import -'
 ```
 
@@ -340,14 +341,84 @@ healthy. The logical interconnect has no link-specific measurements. Fiber
 uses simulated path A measurements, not a physical fiber measurement. Select a
 link for readable details; this does not change a route.
 
-Select **Inspect separate agent maps** to inspect observations and candidates.
-Each sidecar owns a separate node-local map, even if two pods share a node.
-The dashboard does not merge maps or forward foreign-node samples. Agents can
-find relationships among metrics they receive and local cgroup metrics, but
-cannot discover a cross-domain relationship from samples held by different
-agents. The shared fault is modeled ground truth, not proof of discovery.
-Discovery can take minutes or produce no candidates; associations are not
-proof of causation.
+Select **Refresh discovery evidence** beside the recommendation to inspect
+the microwave agent's candidates for signal or capacity versus path B IP loss,
+and compare them with the independent control signal. **Inspect separate agent
+maps** lists all candidates. Each sidecar owns a separate node-local map, even
+if two pods share a node; maps are not merged.
+
+The microwave service publishes signal, capacity, path B IP loss and the
+control waveform to its own sidecar using the microwave link subject and its
+actual node ID. Path B IP loss is a synthetic probe even while B is on standby,
+not observed packet traffic or a sample forwarded from the IP pod. When B is
+unavailable, no path B loss or control sample is published. The IP service
+continues to publish the active path's IP metrics to its own agent.
+
+The varying microwave fault and B loss share a driver by construction; the
+control formula does not use it. A relationship may still be missed or the
+control may produce a spurious candidate. No candidate means only that no
+tested pair met the agent's criteria, not proof of independence. Candidates
+are associations, not proof of causation, and do not drive route decisions.
+Discovery can take minutes, and results can change or be deferred.
+
+### Deterministic path A workflow
+
+The **Path A investigation** panel monitors the active simulated path A. After
+three distinct, consecutive fresh degraded samples, it checks the alternative
+using the existing route rules and captures path, optical, microwave and IP
+measurements. It also checks each distributed agent's candidate history when
+configured; failed or unavailable agents are shown explicitly. This discovery
+evidence is contextual, may be historical, and does not determine the proposal.
+No LLM is used.
+
+If B is available, healthy, and improves both loss and delay, the workflow asks
+for operator approval. Approval checks the current proposal and safety rules
+again before starting the existing simulated trial. Three fresh verification
+samples decide whether to keep the route or roll back; a timeout, unavailable
+path or stale telemetry also causes rollback. The timeline shows the outcome.
+If the backup is unsuitable or telemetry is paused or stale, the workflow
+does not switch. Dismissed and completed workflows do not retry automatically;
+select a scenario again or reset the simulation to start a new one.
+
+The separate **Manual trial** button retains the original immediate
+recommendation flow and does not wait for the workflow's detection samples.
+This first workflow does not remediate an optical fronthaul fault, investigate
+all faults autonomously, or operate real network equipment. Its state and
+timeline are in memory and are lost when the dashboard restarts.
+
+For the agent's own console, in separate terminals:
+
+```sh
+kubectl -n transport-distributed-demo port-forward deployment/domain-microwave 8081:8080
+kubectl -n transport-distributed-demo port-forward deployment/domain-optical 8082:8080
+kubectl -n transport-distributed-demo port-forward deployment/domain-ip 8083:8080
+```
+
+Open <http://127.0.0.1:8081/ui/> (or ports 8082 and 8083). The consoles and
+APIs have no authentication and allow changes to the agent's map; keep the
+port-forwards on loopback and use only a trusted cluster.
+
+#### Demonstrating the experiment
+
+1. Start the dashboard and Grafana port-forwards, then observe normal data for
+   a few minutes. In the microwave agent console, open **Discovery**.
+2. Select **Fiber path A degraded**, approve **Try path B**, and wait for the
+   verification to finish. Select **Varying microwave fault**. The map shows
+   degraded active B; Grafana shows signal, capacity, path B IP loss and the
+   control waveform. Allow several minutes for observations to accumulate.
+3. Use **Refresh discovery evidence**. Discuss the candidate's status, paired
+   observations and p-value if one appears; compare with the control. Do not
+   promise a candidate or treat the score as causal proof.
+4. Review the rule-based recommendation and explicitly approve **Try path A**.
+   The route change is simulated and verified against three samples.
+5. To show rollback, reset, select **Fiber degraded · microwave fails after
+   switch**, approve the trial, and watch the audit trail and map return to A.
+   The rollback scenario is a separate demonstration from the varying fault.
+
+For an interview, rehearse and record a short walkthrough beforehand. Explain
+what data is synthetic, why the control is included, what evidence appeared
+or did not appear, and why approval and rollback remain separate from
+correlation discovery. Describe AI-assisted development only as actually used.
 
 ### Optional: store and graph telemetry
 

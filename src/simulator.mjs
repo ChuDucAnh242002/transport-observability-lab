@@ -1,4 +1,5 @@
 import { observation, SCENARIOS } from './distributed.mjs';
+import { RouteWorkflow } from './workflow.mjs';
 
 const FRESH_MS = 6000;
 const VERIFY_SAMPLES = 3;
@@ -20,6 +21,7 @@ export class TransportLab {
     this.paused = false;
     this.trial = null;
     this.events = [];
+    this.workflow = new RouteWorkflow(clock, fresh, degraded);
     this.tick();
   }
 
@@ -55,6 +57,7 @@ export class TransportLab {
     this.paused = false;
     this.tickNumber = 0;
     this.events = [];
+    this.workflow.reset();
     this.tick();
     this.record('Simulation reset');
   }
@@ -68,6 +71,7 @@ export class TransportLab {
     const previousRoute = this.route;
     this.verify(now);
     if (!this.paused && this.route !== previousRoute) this.sample(now);
+    this.workflow.observe(this, now, !this.paused);
     return this.snapshot(now);
   }
 
@@ -168,6 +172,7 @@ export class TransportLab {
       scenario: this.scenario, revision: this.revision, route: this.route, paused: this.paused,
       measurements: this.measurements, fresh: !!(fresh(this.measurements?.A, now) && fresh(this.measurements?.B, now)),
       recommendation: this.recommendation(now), trial: this.trial, events: this.events, domainSample: this.domainSample,
+      workflow: this.workflow.snapshot(this, now),
     };
   }
 }

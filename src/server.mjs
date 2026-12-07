@@ -26,6 +26,34 @@ async function body(req) {
 }
 
 export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null } = {}) {
+  function investigate() {
+    const workflow = lab.workflow;
+    if (workflow.count < 3 || workflow.discovery.state !== 'not-requested') return;
+    const id = workflow.id;
+    if (!distributedURLs) {
+      workflow.discovery = { state: 'unavailable', reason: 'Distributed di-agent insights are not configured.' };
+      return;
+    }
+    workflow.discovery = { state: 'checking' };
+    void collectDomains(distributedURLs, '/insights').then((results) => {
+      if (workflow.id !== id) return;
+      const domains = Object.fromEntries(Object.entries(results).map(([domain, result]) => {
+        if (!result.ok) return [domain, { error: result.error }];
+        if (!Array.isArray(result.data?.candidates) || result.data.candidates.some((candidate) =>
+          !candidate || typeof candidate.FromID !== 'string' || typeof candidate.ToID !== 'string' || typeof candidate.Status !== 'string')) {
+          return [domain, { error: 'Invalid candidate response' }];
+        }
+        const relevant = result.data.candidates.filter((candidate) =>
+          /microwave|optical|ip_loss/i.test(`${candidate.FromID} ${candidate.ToID}`));
+        return [domain, { candidates: relevant.slice(0, 10).map((candidate) => ({
+          from: candidate.FromID, to: candidate.ToID, status: candidate.Status,
+        })), total: relevant.length }];
+      }));
+      workflow.discovery = { state: 'checked', domains };
+    }).catch((error) => {
+      if (workflow.id === id) workflow.discovery = { state: 'unavailable', reason: error.message };
+    });
+  }
   const server = http.createServer(async (req, res) => {
     res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; img-src 'self' https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     res.setHeader('x-content-type-options', 'nosniff');
@@ -44,7 +72,9 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         res.writeHead(200, { 'content-type': asset ? assetTypes[asset[2]] : 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(content);
       } else if (req.method === 'GET' && url.pathname === '/api/state') {
-        json(res, 200, { ...lab.snapshot(), bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
+        const state = lab.snapshot();
+        investigate();
+        json(res, 200, { ...state, workflow: { ...state.workflow, discovery: lab.workflow.discovery }, bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
       } else if (req.method === 'GET' && url.pathname === '/api/insights') {
         if (!bridge) return json(res, 503, { error: 'di-agent bridge is disabled' });
         try {
@@ -71,7 +101,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         } catch (error) {
           json(res, 502, { error: `Domain service unavailable: ${error.message}` });
         }
-      } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario'].includes(url.pathname)) {
+      } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss'].includes(url.pathname)) {
         const origin = req.headers.origin;
         if ((origin && origin !== `http://${req.headers.host}`) || req.headers['sec-fetch-site'] === 'cross-site') {
           return json(res, 403, { error: 'Cross-origin requests are not allowed' });
@@ -87,6 +117,8 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         if (url.pathname === '/api/pause') lab.setPaused(input.paused);
         if (url.pathname === '/api/apply') lab.apply();
         if (url.pathname === '/api/reset') lab.reset();
+        if (url.pathname === '/api/workflow/approve') lab.workflow.approve(lab, input.id);
+        if (url.pathname === '/api/workflow/dismiss') lab.workflow.dismiss(lab, input.id);
         json(res, 200, lab.snapshot());
       } else {
         json(res, 404, { error: 'Not found' });
@@ -95,6 +127,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
       json(res, 400, { error: error.message });
     }
   });
+  server.investigate = investigate;
   return server;
 }
 
@@ -114,6 +147,7 @@ async function main() {
   server.listen(port, host, () => console.log(`Transport lab listening on ${host}:${port}`));
   const timer = setInterval(() => {
     const snapshot = lab.tick();
+    server.investigate();
     if (bridge && !snapshot.paused) void bridge.publish(snapshot);
   }, 2000);
   server.on('close', () => clearInterval(timer));

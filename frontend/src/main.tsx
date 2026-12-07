@@ -13,9 +13,16 @@ type LabState = Simulation & {
   trial: null | { samples: unknown[] };
   bridge: { enabled: boolean; state: string; error?: string | null };
   events: { at: number; message: string; baseline?: Measurement; observed?: Measurement }[];
+  workflow: {
+    id: number; status: string; reason: string; samples: number; requiredSamples: number;
+    proposal: null | { from: 'A' | 'B'; to: 'A' | 'B' };
+    evidence: null | { at: number; pathA: Measurement; pathB: Measurement; opticalPowerDbm: number; microwaveCapacityMbps: number; ipLoss: number };
+    discovery: { state: string; reason?: string; domains?: Record<string, { error?: string; total?: number; candidates?: { from: string; to: string; status: string }[] }> };
+    timeline: { at: number; message: string }[];
+  };
 };
 type Distributed = { topology: Topology; scenario: Scenario; observations: Observations };
-type Candidate = { CandidateID: string; FromID: string; ToID: string; Status: string; NObservations: number; MIScore: number; Reason?: string };
+type Candidate = { CandidateID: string; FromID: string; ToID: string; Status: string; NObservations: number; MIScore: number; PValue: number; Reason?: string };
 type AgentInsight = { node: string; candidates: Candidate[] };
 type Insights = Record<string, Result<AgentInsight>>;
 
@@ -64,9 +71,76 @@ function CandidateList({ candidates }: { candidates: Candidate[] }) {
   if (!candidates.length) return <p className="muted">No candidates reported yet.</p>;
   return <ul className="candidates">{candidates.map((candidate) => <li key={candidate.CandidateID}>
     <strong>{candidate.FromID}</strong> ↔ <strong>{candidate.ToID}</strong><br />
-    Status: {candidate.Status} · Samples: {candidate.NObservations} · Association score: {candidate.MIScore.toFixed(2)}
+    Status: {candidate.Status} · Paired observations: {candidate.NObservations} · Association score: {candidate.MIScore.toFixed(2)} · p-value: {candidate.PValue.toPrecision(2)}
     {candidate.Reason && <> · {candidate.Reason}</>}
   </li>)}</ul>;
+}
+
+function WorkflowPanel({ lab, action }: { lab: LabState | null; action: (path: string, value: object) => void }) {
+  const workflow = lab?.workflow;
+  const evidence = workflow?.evidence;
+  const path = (m: Measurement) => `${m.available ? 'available' : 'unavailable'} · loss ${(m.loss * 100).toFixed(2)}% · RTT ${m.delayMs.toFixed(1)} ms · utilization ${(m.utilization * 100).toFixed(1)}%`;
+  return <section className="panel" aria-live="polite">
+    <p className="eyebrow">DETERMINISTIC WORKFLOW · NO LLM</p><h2>Path A investigation</h2>
+    {!workflow ? <p>Waiting for simulation state.</p> : <>
+      <p><strong>{workflow.status.replaceAll('-', ' ')}</strong> · {workflow.samples}/{workflow.requiredSamples} fresh degraded samples</p>
+      <p>{workflow.reason}</p>
+      {evidence && <div className="workflow-evidence">
+        <h3>Investigation snapshot</h3>
+        <p>Simulated measurements at {new Date(evidence.at).toLocaleTimeString()}:</p>
+        <ul><li>Fiber backhaul, path A: {path(evidence.pathA)}</li>
+          <li>Microwave backhaul, path B: {path(evidence.pathB)}</li>
+          <li>Optical fronthaul power: {evidence.opticalPowerDbm.toFixed(1)} dBm · microwave capacity: {evidence.microwaveCapacityMbps.toFixed(1)} Mbit/s · active-path IP loss: {(evidence.ipLoss * 100).toFixed(2)}%</li></ul>
+        <p className="muted">Optical fronthaul is separate from backhaul. A path switch does not repair it.</p>
+      </div>}
+      {workflow.discovery.state === 'checking' && <p>Checking di-agent evidence…</p>}
+      {workflow.discovery.state === 'unavailable' && <p>di-agent evidence unavailable: {workflow.discovery.reason}</p>}
+      {workflow.discovery.state === 'checked' && <div><h3>di-agent evidence</h3>
+        {Object.entries(workflow.discovery.domains ?? {}).map(([domain, result]) => <div key={domain}>
+          <p>{domain}: {result.error ? `unavailable — ${result.error}` : `${result.total} relevant candidates`}</p>
+          {result.candidates?.length ? <ul className="candidates">{result.candidates.map((candidate) =>
+            <li key={`${candidate.from}-${candidate.to}`}>{candidate.from} ↔ {candidate.to} · {candidate.status}</li>)}</ul> : null}
+          {(result.total ?? 0) > 10 && <p className="muted">Showing the first 10 candidates.</p>}
+        </div>)}
+        <p className="muted">Candidate history may be old; correlation is not causation. It does not determine the route proposal.</p>
+      </div>}
+      {workflow.status === 'awaiting-approval' && workflow.proposal && <div className="workflow-actions">
+        <button onClick={() => action('/api/workflow/approve', { id: workflow.id })}>Approve simulated {workflow.proposal.from} → {workflow.proposal.to} trial</button>
+        <button className="secondary" onClick={() => action('/api/workflow/dismiss', { id: workflow.id })}>Dismiss proposal</button>
+      </div>}
+      {workflow.status === 'verifying' && <p>Verifying: {lab?.trial?.samples.length ?? 0}/3 samples</p>}
+      {workflow.timeline.length > 0 && <><h3>Workflow timeline</h3><ol>{workflow.timeline.map((event, index) =>
+        <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleTimeString()} — {event.message}</li>)}</ol></>}
+      <p className="muted">Only active path A is automated in this first workflow. Approval rechecks current safety rules; no real network is changed.</p>
+    </>}
+  </section>;
+}
+
+function ExperimentEvidence({ insights, error, checkedAt, inspect, available }: {
+  insights: Insights | null; error: string; checkedAt: number | null; inspect: () => void; available: boolean;
+}) {
+  const result = insights?.microwave;
+  const candidates = result?.ok ? result.data.candidates : [];
+  const matches = (candidate: Candidate, left: string, right: string) => {
+    const metrics = [candidate.FromID.split('@')[0], candidate.ToID.split('@')[0]];
+    return metrics.includes(left) && metrics.includes(right);
+  };
+  const related = candidates.filter((c) => ['microwave_signal_dbm', 'microwave_capacity_mbps'].some((metric) => matches(c, metric, 'microwave_ip_loss_ratio')));
+  const control = candidates.filter((c) => ['microwave_signal_dbm', 'microwave_capacity_mbps', 'microwave_ip_loss_ratio'].some((metric) => matches(c, metric, 'microwave_control_wave')));
+  return <div className="experiment-evidence">
+    <h3>Microwave / IP discovery experiment</h3>
+    <p className="muted">The microwave agent receives synthetic signal, capacity, path B IP loss and an independent control signal for the same modeled link. Path B values are simulated probes even when it is on standby.</p>
+    <button className="secondary" disabled={!available} onClick={inspect}>Refresh discovery evidence</button>
+    {error && <p className="error" role="alert">{error}</p>}
+    {checkedAt && <p className="muted">Evidence snapshot: {new Date(checkedAt).toLocaleTimeString()}. Refresh to inspect the latest results.</p>}
+    {result && !result.ok && <p className="error">Microwave agent unavailable: {result.error}</p>}
+    {result?.ok && <>
+      <p>Signal or capacity ↔ path B IP loss</p><CandidateList candidates={related} />
+      <p>Independent control ↔ transport metrics</p><CandidateList candidates={control} />
+      <p className="muted">No candidate means no tested pair met the agent’s criteria, not proof of independence. The signals are synthetic and related by construction; candidates may change or be deferred.</p>
+    </>}
+    {!result && !error && <p className="muted">Refresh after allowing time for observations to accumulate.</p>}
+  </div>;
 }
 
 function LinkDetail({ link, data, lab }: { link: Link; data: Distributed; lab: LabState | null }) {
@@ -99,6 +173,7 @@ function App() {
   const [distributedError, setDistributedError] = useState('Distributed domains are not configured.');
   const [insights, setInsights] = useState<Insights | null>(null);
   const [insightsError, setInsightsError] = useState('');
+  const [insightsAt, setInsightsAt] = useState<number | null>(null);
   const [localCandidates, setLocalCandidates] = useState<Candidate[] | null>(null);
   const [localError, setLocalError] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
@@ -135,8 +210,8 @@ function App() {
     catch (e) { setError(message(e)); }
   }
   async function inspectDistributed() {
-    try { setInsights(await request<Insights>('/api/distributed-insights')); setInsightsError(''); }
-    catch (e) { setInsightsError(message(e)); }
+    try { setInsights(await request<Insights>('/api/distributed-insights')); setInsightsAt(Date.now()); setInsightsError(''); }
+    catch (e) { setInsights(null); setInsightsAt(null); setInsightsError(message(e)); }
   }
   async function inspectLocal() {
     try { const result = await request<{ candidates: Candidate[] }>('/api/insights'); setLocalCandidates(result.candidates); setLocalError(''); }
@@ -187,10 +262,12 @@ function App() {
         <p className="muted">Grafana requires a separate local port-forward; see the README.</p>
         <a href={grafana.toString()} target="_blank" rel="noopener noreferrer">Open telemetry graphs in Grafana</a>
       </section>
+      <WorkflowPanel lab={lab} action={(path, value) => void action(path, value)} />
       <div className="grid"><section className="panel"><p className="eyebrow">DECISION SUPPORT</p><h2>Route recommendation</h2>
-        <p>{lab?.recommendation.reason}</p><button disabled={!lab?.recommendation.eligible} onClick={() => void action('/api/apply')}>Try path {lab?.recommendation.to ?? (lab?.route === 'B' ? 'A' : 'B')}</button>
-        <p className="muted">Requires fresh data and a healthy alternative. After switching, three samples are compared with the previous path; failure or timeout rolls back.</p>
+        <p>{lab?.recommendation.reason}</p><button disabled={!lab?.recommendation.eligible} onClick={() => void action('/api/apply')}>Manual trial: try path {lab?.recommendation.to ?? (lab?.route === 'B' ? 'A' : 'B')}</button>
+        <p className="muted">This existing manual control does not wait for the workflow’s three detection samples. Rules—not discovery candidates—produce the recommendation. You approve the trial. Three samples are compared with the previous path; failure or timeout rolls back.</p>
         <div aria-live="polite">{lab?.trial ? `Verifying: ${lab.trial.samples.length}/3 samples` : ''}</div>
+        <ExperimentEvidence insights={insights} error={insightsError} checkedAt={insightsAt} inspect={() => void inspectDistributed()} available={!!distributed} />
       </section><section className="panel"><p className="eyebrow">DISCOVERY</p><h2>di-agent correlations</h2>
         <p className="muted">Separate node-local maps; candidates are associations, not proof of cause. Discovery may take several minutes.</p>
         <button className="secondary" disabled={!distributed} onClick={() => void inspectDistributed()}>Inspect separate agent maps</button>
