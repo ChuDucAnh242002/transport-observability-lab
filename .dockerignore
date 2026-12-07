@@ -1,4 +1,6 @@
 .git
+foundry.env
+secrets/
 network-lab/clab-transportobs
 node_modules
 dist
