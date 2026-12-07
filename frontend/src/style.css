@@ -49,6 +49,7 @@ summary { cursor: pointer; }
 .workflow-evidence { border-left: 3px solid #67d7ca; padding-left: 14px; margin: 16px 0; }
 .workflow-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
 .panel h3 { font-size: 1rem; }
+.ai-explanation { white-space: pre-wrap; overflow-wrap: anywhere; }
 a { color: #9deee0; }
 @media (max-width: 720px) {
   header { align-items: flex-start; flex-direction: column; }

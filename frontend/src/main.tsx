@@ -12,6 +12,7 @@ type LabState = Simulation & {
   recommendation: { eligible: boolean; reason: string; to?: 'A' | 'B' };
   trial: null | { samples: unknown[] };
   bridge: { enabled: boolean; state: string; error?: string | null };
+  ai: { enabled: boolean; busy: boolean };
   events: { at: number; message: string; baseline?: Measurement; observed?: Measurement }[];
   workflow: {
     id: number; status: string; reason: string; samples: number; requiredSamples: number;
@@ -77,11 +78,26 @@ function CandidateList({ candidates }: { candidates: Candidate[] }) {
 }
 
 function WorkflowPanel({ lab, action }: { lab: LabState | null; action: (path: string, value: object) => void }) {
+  const [aiResult, setAiResult] = useState<{ explanation: string; tools: string[]; workflowId: number; evidenceAt: number; status: string } | null>(null);
+  const [aiError, setAiError] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
   const workflow = lab?.workflow;
   const evidence = workflow?.evidence;
   const path = (m: Measurement) => `${m.available ? 'available' : 'unavailable'} · loss ${(m.loss * 100).toFixed(2)}% · RTT ${m.delayMs.toFixed(1)} ms · utilization ${(m.utilization * 100).toFixed(1)}%`;
+  async function investigateWithAI() {
+    if (!workflow) return;
+    setAiBusy(true); setAiError(''); setAiResult(null);
+    try {
+      const result = await request<{ explanation: string; tools: string[]; workflowId: number; evidenceAt: number }>('/api/workflow/ai-investigate', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: workflow.id }),
+      });
+      setAiResult({ ...result, status: workflow.status });
+    } catch (e) { setAiError(message(e)); }
+    finally { setAiBusy(false); }
+  }
+  const aiCurrent = aiResult && aiResult.workflowId === workflow?.id && aiResult.evidenceAt === evidence?.at && aiResult.status === workflow?.status;
   return <section className="panel" aria-live="polite">
-    <p className="eyebrow">DETERMINISTIC WORKFLOW · NO LLM</p><h2>Path A investigation</h2>
+    <p className="eyebrow">DETERMINISTIC WORKFLOW</p><h2>Path A investigation</h2>
     {!workflow ? <p>Waiting for simulation state.</p> : <>
       <p><strong>{workflow.status.replaceAll('-', ' ')}</strong> · {workflow.samples}/{workflow.requiredSamples} fresh degraded samples</p>
       <p>{workflow.reason}</p>
@@ -104,6 +120,17 @@ function WorkflowPanel({ lab, action }: { lab: LabState | null; action: (path: s
         </div>)}
         <p className="muted">Candidate history may be old; correlation is not causation. It does not determine the route proposal.</p>
       </div>}
+      <div className="experiment-evidence">
+        <h3>Optional Azure Foundry investigation</h3>
+        <p className="muted">On request, synthetic measurements and filtered candidate summaries are sent to your configured Azure deployment. Model calls may incur cost. The model cannot change routes; its explanation may be wrong.</p>
+        <button className="secondary" disabled={!lab?.ai.enabled || aiBusy || lab.ai.busy || !evidence || !['blocked', 'awaiting-approval'].includes(workflow.status)}
+          onClick={() => void investigateWithAI()}>{aiBusy ? 'Investigating…' : 'Investigate with Azure Foundry'}</button>
+        {!lab?.ai.enabled && <p className="muted">Azure Foundry is not configured.</p>}
+        {aiError && <p className="error" role="alert">{aiError}</p>}
+        {aiCurrent && <><p className="ai-explanation">{aiResult.explanation}</p>
+          <p className="muted">Read-only tools: {aiResult.tools.join(', ')}. Evidence captured {new Date(aiResult.evidenceAt).toLocaleTimeString()}.</p></>}
+        {aiResult && !aiCurrent && <p className="muted">The previous AI explanation is hidden because the workflow changed.</p>}
+      </div>
       {workflow.status === 'awaiting-approval' && workflow.proposal && <div className="workflow-actions">
         <button onClick={() => action('/api/workflow/approve', { id: workflow.id })}>Approve simulated {workflow.proposal.from} → {workflow.proposal.to} trial</button>
         <button className="secondary" onClick={() => action('/api/workflow/dismiss', { id: workflow.id })}>Dismiss proposal</button>

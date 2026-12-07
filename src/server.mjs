@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { TransportLab } from './simulator.mjs';
 import { AgentBridge } from './di-agent.mjs';
 import { collectDomains, topology } from './distributed.mjs';
+import { foundryFromEnv } from './foundry.mjs';
 
 const distDir = new URL('../dist/', import.meta.url);
 const assetTypes = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', png: 'image/png' };
@@ -25,7 +26,8 @@ async function body(req) {
   return parsed;
 }
 
-export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null } = {}) {
+export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null, foundry = null } = {}) {
+  let investigatingWithAI = false;
   function investigate() {
     const workflow = lab.workflow;
     if (workflow.count < 3 || workflow.discovery.state !== 'not-requested') return;
@@ -74,7 +76,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
       } else if (req.method === 'GET' && url.pathname === '/api/state') {
         const state = lab.snapshot();
         investigate();
-        json(res, 200, { ...state, workflow: { ...state.workflow, discovery: lab.workflow.discovery }, bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
+        json(res, 200, { ...state, workflow: { ...state.workflow, discovery: lab.workflow.discovery }, ai: { enabled: !!foundry, busy: investigatingWithAI }, bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
       } else if (req.method === 'GET' && url.pathname === '/api/insights') {
         if (!bridge) return json(res, 503, { error: 'di-agent bridge is disabled' });
         try {
@@ -101,12 +103,33 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         } catch (error) {
           json(res, 502, { error: `Domain service unavailable: ${error.message}` });
         }
-      } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss'].includes(url.pathname)) {
+      } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss', '/api/workflow/ai-investigate'].includes(url.pathname)) {
         const origin = req.headers.origin;
         if ((origin && origin !== `http://${req.headers.host}`) || req.headers['sec-fetch-site'] === 'cross-site') {
           return json(res, 403, { error: 'Cross-origin requests are not allowed' });
         }
         const input = await body(req);
+        if (url.pathname === '/api/workflow/ai-investigate') {
+          if (!foundry) return json(res, 503, { error: 'Azure Foundry is not configured.' });
+          if (investigatingWithAI) return json(res, 409, { error: 'An AI investigation is already running.' });
+          const workflow = lab.snapshot().workflow;
+          if (workflow.id !== input.id || !workflow.evidence || !['blocked', 'awaiting-approval'].includes(workflow.status)) {
+            return json(res, 409, { error: 'Workflow evidence is no longer available; refresh and try again.' });
+          }
+          investigatingWithAI = true;
+          try {
+            const result = await foundry.investigate(workflow);
+            const current = lab.snapshot().workflow;
+            if (current.id !== workflow.id || current.status !== workflow.status || current.evidence?.at !== workflow.evidence.at) {
+              return json(res, 409, { error: 'Workflow changed during the investigation; discard this result and refresh.' });
+            }
+            return json(res, 200, { ...result, workflowId: workflow.id, evidenceAt: workflow.evidence.at });
+          } catch (error) {
+            return json(res, 502, { error: error.message });
+          } finally {
+            investigatingWithAI = false;
+          }
+        }
         if (url.pathname === '/api/domain-scenario') {
           if (!distributedURLs) return json(res, 503, { error: 'Distributed domains are disabled' });
           lab.setScenario(input.scenario);
@@ -142,7 +165,7 @@ async function main() {
   const distributedURLs = process.env.DISTRIBUTED_DOMAINS === '1' ? {
     optical: 'http://domain-optical:9091', microwave: 'http://domain-microwave:9091', ip: 'http://domain-ip:9091',
   } : null;
-  const server = createLabServer({ lab, bridge, domainURL, distributedURLs });
+  const server = createLabServer({ lab, bridge, domainURL, distributedURLs, foundry: foundryFromEnv() });
   const host = process.env.LAB_BIND === 'cluster' ? '0.0.0.0' : '127.0.0.1';
   server.listen(port, host, () => console.log(`Transport lab listening on ${host}:${port}`));
   const timer = setInterval(() => {
