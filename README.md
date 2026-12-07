@@ -11,7 +11,8 @@ network controller. The default dashboard does not configure routes, transmit
 packets, invoke Kubernetes, or contact actual network devices. The optional
 Containerlab experiment below sends ICMP packets and changes one route inside
 an isolated lab container. Neither the route decision nor
-the simulator uses AI/ML. An optional [di-agent](https://github.com/DiyazY/di-agent)
+the simulator uses AI/ML. An optional Azure Foundry model can investigate a
+captured synthetic workflow on operator request, without route control. An optional [di-agent](https://github.com/DiyazY/di-agent)
 bridge sends synthetic link observations to its semantic map to explore
 statistical relationships; the lab does not use them to make decisions.
 
@@ -267,7 +268,7 @@ use that checkout's Go environment if needed. The static build is required by
 the agent image.
 
 ```sh
-docker build -t transport-observability-lab:discovery-20261206 .
+docker build -t transport-observability-lab:foundry-20261207 .
 docker build -t transport-observability-lab:dev .
 AGENT_BUILD_DIR=$(mktemp -d)
 (cd ../di-agent/semantic-map/go && CGO_ENABLED=0 go build -o "$AGENT_BUILD_DIR/di-agent" ./cmd/agent)
@@ -282,7 +283,7 @@ example requires SSH access and passwordless sudo already configured on that
 worker; replace `USER@WORKER` and repeat for every eligible worker:
 
 ```sh
-docker save transport-observability-lab:discovery-20261206 transport-observability-lab:dev transport-lab-agent:dev \
+docker save transport-observability-lab:foundry-20261207 transport-observability-lab:dev transport-lab-agent:dev \
   | ssh USER@WORKER 'sudo -A ctr -n k8s.io images import -'
 ```
 
@@ -385,6 +386,56 @@ recommendation flow and does not wait for the workflow's detection samples.
 This first workflow does not remediate an optical fronthaul fault, investigate
 all faults autonomously, or operate real network equipment. Its state and
 timeline are in memory and are lost when the dashboard restarts.
+
+### Optional: Azure Foundry investigation
+
+The optional investigator calls the Azure OpenAI-compatible v1 Chat Completions
+API. It requires a Foundry resource and a model deployment that supports
+function calling through that API. Compatible models differ; for example, some
+reasoning models have additional tool-calling restrictions. See Microsoft's
+[function calling guide](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/function-calling).
+This integration uses an API key, not managed identity.
+
+Set these variables in the server's environment using your usual secure secret
+management, then start the server:
+
+| Variable | Value |
+| --- | --- |
+| `AZURE_FOUNDRY_ENDPOINT` | `https://YOUR-RESOURCE.openai.azure.com` or `https://YOUR-RESOURCE.services.ai.azure.com` |
+| `AZURE_FOUNDRY_DEPLOYMENT` | Your tool-capable model deployment name |
+| `AZURE_FOUNDRY_API_KEY` | Resource API key; never commit it or put it in frontend code |
+
+All three are required when enabling the feature. Without them it is disabled.
+For Kubernetes, supply them to the dashboard container via a separately managed
+Kubernetes Secret; do not put credentials in the checked-in manifest. For
+example, prepare an owner-readable-only env file **outside the repository**
+containing the three variable names and their values, then after deploying:
+
+```sh
+kubectl -n transport-distributed-demo create secret generic transport-foundry \
+  --from-env-file=/secure/path/foundry.env
+kubectl -n transport-distributed-demo set env deployment/dashboard --from=secret/transport-foundry
+kubectl -n transport-distributed-demo rollout status deployment/dashboard
+```
+
+Use your own secure file path and secret-management process. Setting the
+environment rolls out the dashboard and resets its in-memory scenario and
+workflow; get approval before doing so in a shared cluster. Restrict Secret and
+workload access and use a trusted lab.
+
+After a workflow has captured evidence, click **Investigate with Azure Foundry**.
+Only that action sends data to Azure: fictional topology, synthetic path and
+domain measurements, the rule-based proposal and filtered candidate metric
+names/statuses. Candidate node identities, arbitrary properties, raw agent state,
+and agent error messages are not sent. Review Azure data handling and costs
+before enabling it; never use this lab to send real or sensitive telemetry.
+Model tool calls and responses are bounded. The UI shows the read-only tools
+used and flags old explanations when workflow state changes.
+
+The model is advisory and may be incorrect. It cannot invoke route controls,
+approve a trial or change simulator state. Existing deterministic checks,
+operator approval, verification and rollback remain in effect even if Azure
+is unavailable. The application does not automatically retry failed requests.
 
 For the agent's own console, in separate terminals:
 

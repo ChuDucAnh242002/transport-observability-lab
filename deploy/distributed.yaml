@@ -46,7 +46,7 @@ items:
           automountServiceAccountToken: false
           containers:
             - name: telemetry
-              image: transport-observability-lab:discovery-20261206
+              image: transport-observability-lab:foundry-20261207
               imagePullPolicy: IfNotPresent
               command: ["node", "src/distributed-service.mjs"]
               env:
@@ -141,7 +141,7 @@ items:
           automountServiceAccountToken: false
           containers:
             - name: dashboard
-              image: transport-observability-lab:discovery-20261206
+              image: transport-observability-lab:foundry-20261207
               imagePullPolicy: IfNotPresent
               env:
                 - {name: LAB_BIND, value: cluster}
