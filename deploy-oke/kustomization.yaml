@@ -10,7 +10,7 @@ configMapGenerator:
 images:
   - name: transport-observability-lab
     newName: ghcr.io/chuducanh242002/transport-observability-lab
-    digest: sha256:b69bc35531455afb7bd8153bee294b40182cf419757672aae1420251b0299b73
+    digest: sha256:ded77084b50abd1dbb1d9ebeedd095f1480714398adf2b0ae19454f8a0b61772
   - name: transport-lab-agent
     newName: ghcr.io/chuducanh242002/di-agent
     digest: sha256:5eea759c9dfc7e2d0fbde8cba91c18ae9f55e6de6aaf0e704c4c7b38338f2b52
