@@ -1,0 +1,18 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: transport-dashboard
+  namespace: workshop-gateway
+spec:
+  entryPoints: [transport]
+  routes:
+    - kind: Rule
+      match: PathPrefix(`/`) && (Method(`GET`) || Method(`HEAD`))
+      services:
+        - {name: dashboard, namespace: transport-observability-lab, port: 8787}
+    - kind: Rule
+      match: PathRegexp(`^/api/(link-condition|scenario|pause|apply|reset|domain-scenario)$`) && Method(`POST`)
+      services:
+        - {name: dashboard, namespace: transport-observability-lab, port: 8787}
+  tls:
+    secretName: workshop-public-ip-tls

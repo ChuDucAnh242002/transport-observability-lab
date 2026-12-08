@@ -171,8 +171,8 @@ blocked. The original workshop URLs and LoadBalancer must remain unchanged.
 | Microwave agent | <https://79.76.63.179:9448/ui/> |
 | IP agent | <https://79.76.63.179:9449/ui/> |
 
-The Oracle overlay currently pins an earlier image that does not contain the
-two-site expansion or link controls. Build an AMD64 image and publish it before updating the
+The Oracle overlay pins the published two-site automatic-routing image.
+For future releases, build an AMD64 image and publish it before updating the
 app digest in `deploy-oke/kustomization.yaml` to the published digest. Use a
 scoped GitHub Packages token for publishing and the existing namespace-scoped
 `ghcr-pull` Secret for pulling. The Foundry defaults also require an Oracle
@@ -183,6 +183,19 @@ docker build --platform linux/amd64 \
   -t ghcr.io/chuducanh242002/transport-observability-lab:auto-routing-20261208 .
 docker push ghcr.io/chuducanh242002/transport-observability-lab:auto-routing-20261208
 ```
+
+For the existing Oracle installation, apply only the transport overlay and its
+dashboard route after reviewing the diff:
+
+```sh
+kubectl --context=context-di-agent-workshop-cchm77ryxua apply -k deploy-oke
+kubectl --context=context-di-agent-workshop-cchm77ryxua apply -f deploy-oke/public-dashboard-route.yaml
+```
+
+The route is separate because it belongs to `workshop-gateway`, not the lab
+namespace. It permits public link controls but not Azure investigation.
+It preserves the existing entry point and TLS Secret; no gateway restart,
+LoadBalancer, firewall or URL change is required.
 
 After securely provisioning `transport-foundry` in
 `transport-observability-lab` and rolling out the updated image with approval,
