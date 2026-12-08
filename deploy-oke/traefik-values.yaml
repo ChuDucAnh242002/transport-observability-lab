@@ -1,0 +1,21 @@
+ports:
+  transport:
+    port: 9445
+    exposedPort: 9445
+    expose: {default: true}
+  labgrafana:
+    port: 9446
+    exposedPort: 9446
+    expose: {default: true}
+  laboptical:
+    port: 9447
+    exposedPort: 9447
+    expose: {default: true}
+  labmicrowave:
+    port: 9448
+    exposedPort: 9448
+    expose: {default: true}
+  labip:
+    port: 9449
+    exposedPort: 9449
+    expose: {default: true}

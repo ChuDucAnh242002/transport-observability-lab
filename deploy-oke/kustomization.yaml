@@ -1,0 +1,102 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: transport-observability-lab
+resources:
+  - ../deploy
+  - viewer.yaml
+configMapGenerator:
+  - name: agent-viewer-config
+    files: [nginx.conf]
+images:
+  - name: transport-observability-lab
+    newName: ghcr.io/chuducanh242002/transport-observability-lab
+    digest: sha256:b69bc35531455afb7bd8153bee294b40182cf419757672aae1420251b0299b73
+  - name: transport-lab-agent
+    newName: ghcr.io/chuducanh242002/di-agent
+    digest: sha256:5eea759c9dfc7e2d0fbde8cba91c18ae9f55e6de6aaf0e704c4c7b38338f2b52
+  - name: prom/prometheus
+    newName: docker.io/prom/prometheus
+    newTag: v2.54.1
+  - name: grafana/grafana
+    newName: docker.io/grafana/grafana
+    newTag: 11.2.2
+patches:
+  - target:
+      kind: Namespace
+      name: transport-distributed-demo
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: transport-observability-lab
+  - target:
+      kind: ConfigMap
+      name: domain-agent-config
+    patch: |-
+      - op: replace
+        path: /data/agent.yaml
+        value: |
+          node:
+            addr: "127.0.0.1:8080"
+            id: ${NODE_NAME}
+            ui: true
+          sources:
+            collectors: []
+          persist:
+            file: ""
+          loops:
+            relief:
+              enabled: false
+            review:
+              level: rules
+  - target:
+      kind: Deployment
+      name: domain-(optical|microwave|ip)
+    path: domains-patch.yaml
+  - target:
+      kind: Deployment
+      name: dashboard
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value: [{name: ghcr-pull}]
+      - op: add
+        path: /spec/template/spec/securityContext
+        value: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: LAB_PUBLIC_ORIGIN, value: "https://79.76.63.179:9445"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: GRAFANA_URL, value: "https://79.76.63.179:9446/d/transport-lab/transport-telemetry"}
+  - target:
+      kind: PersistentVolumeClaim
+      name: transport-prometheus-data
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: transport-prometheus-data
+  - target:
+      kind: Deployment
+      name: transport-prometheus
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1
+        value: {name: data, emptyDir: {sizeLimit: 2Gi}}
+      - op: add
+        path: /spec/template/spec/containers/0/resources/requests/ephemeral-storage
+        value: 128Mi
+      - op: add
+        path: /spec/template/spec/containers/0/resources/limits/ephemeral-storage
+        value: 2Gi
+  - target:
+      kind: Deployment
+      name: transport-grafana
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: GF_SERVER_ROOT_URL, value: "https://79.76.63.179:9446/"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: GF_AUTH_BASIC_ENABLED, value: "false"}

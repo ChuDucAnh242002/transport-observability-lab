@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-optical-viewer
+spec:
+  selector: {app: domain-optical}
+  ports: [{port: 8090, targetPort: agent-viewer}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-microwave-viewer
+spec:
+  selector: {app: domain-microwave}
+  ports: [{port: 8090, targetPort: agent-viewer}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-ip-viewer
+spec:
+  selector: {app: domain-ip}
+  ports: [{port: 8090, targetPort: agent-viewer}]
