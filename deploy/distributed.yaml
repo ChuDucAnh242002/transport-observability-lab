@@ -46,7 +46,7 @@ items:
           automountServiceAccountToken: false
           containers:
             - name: telemetry
-              image: transport-observability-lab:foundry-20261207
+              image: transport-observability-lab:auto-routing-20261208
               imagePullPolicy: IfNotPresent
               command: ["node", "src/distributed-service.mjs"]
               env:
@@ -141,11 +141,17 @@ items:
           automountServiceAccountToken: false
           containers:
             - name: dashboard
-              image: transport-observability-lab:foundry-20261207
+              image: transport-observability-lab:auto-routing-20261208
               imagePullPolicy: IfNotPresent
               env:
                 - {name: LAB_BIND, value: cluster}
                 - {name: DISTRIBUTED_DOMAINS, value: "1"}
+                - name: AZURE_FOUNDRY_ENDPOINT
+                  valueFrom: {secretKeyRef: {name: transport-foundry, key: AZURE_FOUNDRY_ENDPOINT, optional: true}}
+                - name: AZURE_FOUNDRY_DEPLOYMENT
+                  valueFrom: {secretKeyRef: {name: transport-foundry, key: AZURE_FOUNDRY_DEPLOYMENT, optional: true}}
+                - name: AZURE_FOUNDRY_API_KEY
+                  valueFrom: {secretKeyRef: {name: transport-foundry, key: AZURE_FOUNDRY_API_KEY, optional: true}}
               ports: [{containerPort: 8787, name: http}]
               readinessProbe: {httpGet: {path: /api/state, port: http}}
               resources:

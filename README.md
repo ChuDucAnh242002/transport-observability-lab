@@ -1,276 +1,44 @@
 # Transport Observability Lab
 
-An independent, local simulation of transport-network observability and a
-reversible route trial. A synthetic cell-site gateway has two paths to a core
-gateway. The lab detects a degraded active path and proposes an alternative
-using explicit rules. A user can apply the change **inside the simulator**,
-then inspect the before/after measurements and automatic keep or rollback.
+A synthetic transport-network demo with three domain services (optical,
+microwave and IP), di-agent discovery, Prometheus/Grafana telemetry, and
+Azure Foundry investigation. A deterministic workflow automatically starts
+a simulated route trial after three degraded samples. Verification keeps
+the trial or rolls it back.
 
-This is not Ericsson software, a 5G RAN, a microwave/optical model, or a real
-network controller. The default dashboard does not configure routes, transmit
-packets, invoke Kubernetes, or contact actual network devices. The optional
-Containerlab experiment below sends ICMP packets and changes one route inside
-an isolated lab container. Neither the route decision nor
-the simulator uses AI/ML. An optional Azure Foundry model can investigate a
-captured synthetic workflow on operator request, without route control. An optional [di-agent](https://github.com/DiyazY/di-agent)
-bridge sends synthetic link observations to its semantic map to explore
-statistical relationships; the lab does not use them to make decisions.
+This is not Ericsson software, a 5G RAN, or a real network controller. All
+measurements, routes and locations are fictional. Agent discoveries are
+associations, not proof of cause, and do not determine the route.
 
-The distributed Kubernetes deployment runs optical, microwave and IP telemetry
-services in separate pods with individual di-agent sidecars. They publish
-samples from the dashboard's shared simulation; the map, route decisions and
-domain metrics describe the same modeled network. Path A is fiber backhaul,
-path B is microwave backhaul, and neither substitutes for optical fronthaul.
-The alternative legacy single-service domain lab remains independent and is
-not shown in the dashboard.
+The map has two fictional sites: Site 1 has two radio units and Site 2 has
+one, each connected through a distributed unit and site gateway to fiber
+and microwave backhaul. The three fronthaul and four backhaul links have
+separate synthetic telemetry in the domain agents and Grafana. The logical
+site interconnects are unmeasured. Each site has its own automatic
+switch-and-rollback workflow. Backhaul values represent simulated probes,
+including links not selected for routing.
 
-## Repository layout
+## Standard setup: distributed Kubernetes lab
 
-- `src/`: dashboard server, simulators and di-agent bridge.
-- `frontend/`: React and TypeScript dashboard.
-- `deploy/`: Kubernetes manifests and agent image definition.
-- `deploy-oke/`: isolated Oracle overlay and method-restricted public demo ports.
-- `network-lab/`: isolated Containerlab topology and packet experiment.
-- `test/`: Node.js tests.
-- `di-agent.example.yaml`: configuration for the optional local bridge.
+The standard deployment includes the dashboard, three di-agent sidecars,
+Prometheus and Grafana. The dashboard loads Foundry settings from the
+`transport-foundry` Secret; an investigation runs only when you click the
+button. Missing credentials leave Foundry unavailable without stopping the lab.
 
-## Run
+Use a **trusted, disposable Linux cluster**. The local manifests mount node
+cgroups and pod logs into the sidecars, and dashboard controls and Grafana
+are unauthenticated inside the cluster. They require cgroup v2, readable pod
+logs, cluster DNS, and a default StorageClass for a 2 GiB Prometheus PVC.
+Never use these manifests with sensitive workloads or expose them publicly.
+Review cluster context and permissions before deploying.
 
-Requires Node.js 22.19 or newer and npm.
+### 1. Prepare images and credentials
 
-```sh
-npm ci
-npm run build
-npm start
-```
-
-Open <http://127.0.0.1:8787>. `PORT=8788 npm start` changes the port.
-The server binds to loopback. All state and the audit trail are in memory and
-reset on restart; stop with Ctrl+C. This is a local demo without authentication,
-not a service to expose on a shared or public network.
-Rebuild after frontend changes. The Docker image builds the frontend as part of
-its multi-stage build; Node serves only the generated assets and API.
-
-## Demo
-
-1. In **Normal**, path A is active and no change is recommended.
-2. Select **Fiber path A degraded**. The rule recommends path B when A's loss is at
-   least 2%, RTT is at least 50 ms, or utilization is at least 85%, and B is
-   available, fresh, below those thresholds, and has both lower loss and RTT.
-3. Click **Try path B**. The simulated active path changes immediately. After
-   three fresh observations (about six seconds), the simulator compares their
-   average loss and RTT with the single pre-change A reading. Both must improve
-   or the change rolls back. The audit trail shows the values.
-4. Reset, select **Fiber degraded · microwave fails after switch**, then try path B. It
-   rolls back after the comparison. **Fiber degraded · microwave unavailable** prevents
-   the trial entirely. **Pause telemetry** prevents new actions; if telemetry
-   becomes stale during a trial, the trial rolls back. A trial also times out
-   after 10 seconds. Scenario changes require telemetry to be resumed.
-
-The map highlights the active backhaul with a thick line, changing immediately
-when a trial starts and again if it rolls back. Its color indicates health,
-not whether the link is active. Try **Microwave fault** while B is active:
-the recommendation can propose a trial back to A. An **IP fault on active
-path** follows the selected route; switching does not escape it, so the trial
-rolls back. An optical fronthaul fault does not degrade either backhaul path.
-
-All measurements are generated by deterministic formulas. A fault is an
-explicit simulation input, not a discovery. Utilization, loss and RTT are
-artificially related for demonstration, and no claim about real network
-performance or causal inference follows from them. There is no packet-level
-traffic, real routing protocol, multi-hop path calculation or background traffic.
-The route trial changes an in-memory selection; its metrics come from the
-simulated selected path. In the distributed deployment, IP utilization and
-loss are the active path's values; a microwave fault affects IP when B is
-active. Pausing stops new route and distributed-domain samples, which become
-stale rather than being presented as fresh.
-
-## Optional: packet-level Containerlab experiment
-
-This separate CLI experiment uses [Containerlab](https://containerlab.dev/)
-and Linux netem to connect two isolated Linux containers by two veth links.
-It sends real ICMP probes through those links. It does **not** feed measurements
-into the dashboard by default. An optional forwarding step below publishes
-measured probe results to di-agent; the dashboard stays in synthetic mode.
-
-Prerequisites: Linux with netem support, Node 22+, Docker, Containerlab (tested
-with 0.83.0), and permission to run Containerlab as root. The image build
-downloads Alpine and packages. Containerlab creates a dedicated Docker network,
-two containers, network namespaces and a lab directory. It also writes
-lab-specific entries in `/etc/hosts` and an SSH configuration under
-`/etc/ssh/ssh_config.d/`; its destroy command removes those entries.
-The lab uses Docker network `transportobs-mgmt` with subnets
-`172.30.251.0/24` and `fd77:251::/64`. Verify they do not conflict with
-existing networks, and do not deploy if a lab called `transportobs` or either
-container name already exists: Containerlab may reconcile an existing lab.
-Do not run the experiment against an untrusted or shared Docker daemon.
-
-From the project directory:
+From this repository, build the dashboard and the agent. The agent command
+assumes a sibling `di-agent` checkout and its configured Go toolchain:
 
 ```sh
-# Inspect first; these names must not already exist.
-docker ps -a --filter name=clab-transportobs- --format '{{.Names}}'
-docker network ls --filter name=transportobs-mgmt
-docker network ls
-ip route
-
-docker build -t transport-observability-lab:network network-lab
-sudo -A containerlab deploy -t network-lab/transport.clab.yml
-
-# Delay and randomly drop packets leaving path A only.
-sudo -A containerlab tools netem set -n clab-transportobs-site -i eth1 --delay 80ms --loss 30
-node network-lab/experiment.mjs
-```
-
-To additionally forward measured probe results to the Kubernetes di-agent,
-first deploy the single-service Kubernetes lab below. In another terminal,
-forward the agent port and obtain the telemetry pod's node name:
-
-```sh
-kubectl -n transport-observability-demo port-forward deployment/domain-telemetry 8080:8080
-# In a separate terminal:
-kubectl -n transport-observability-demo get pods -l app=domain-telemetry -o wide
-```
-
-Then run the experiment with:
-
-```sh
-PACKET_AGENT_URL=http://127.0.0.1:8080 PACKET_AGENT_NODE_ID=YOUR_NODE_NAME \
-  node network-lab/experiment.mjs
-```
-
-The bridge publishes loss and available RTT as `link:packet-a` and
-`link:packet-b`, distinct from synthetic domain subjects. The B pre-switch
-probe targets B's peer, whereas the post-switch probe targets the common
-destination. A bridge failure is reported explicitly; post-switch publication
-happens only after the keep/rollback decision. The route experiment does not
-replay or fabricate missing observations. These probes are measured in the
-separate Docker lab and assigned to the agent's node ID for ingestion; they do
-not represent packets measured on that Kubernetes node.
-
-The experiment checks the two fixed container names and their ownership label,
-requires the test destination's route to start on A, and measures 20 ICMP
-requests through the active destination and 20 to B's directly connected peer.
-It changes the test destination route to B only if A is degraded and the B probe
-has lower loss and RTT. It then probes the destination over B and keeps B only
-if both loss and average RTT are lower than the baseline; otherwise it restores
-A. A partial failure after a route change also attempts restoration. No host
-routes or routes outside the named site container are changed.
-
-To try rollback, first restore the test route after a successful trial, then run:
-
-```sh
-docker exec clab-transportobs-site ip route replace 10.77.0.2/32 via 10.77.1.2 dev eth1
-node network-lab/experiment.mjs --fail-after-switch
-```
-
-This option adds 100 ms delay and 50% loss on B after switching. The result is
-probabilistic; a particular sample may not reflect the configured percentages.
-It leaves the B impairment in place, even after rollback. Clear it before
-repeating with `sudo -A containerlab tools netem set -n clab-transportobs-site -i eth2`.
-Each `netem set` replaces **all** impairments on that interface. Do not interrupt
-an in-progress experiment: a killed process cannot execute rollback. If needed,
-check and restore the route with the command above.
-
-Only when finished, destroy this lab using its exact topology:
-
-```sh
-sudo -A containerlab destroy -t network-lab/transport.clab.yml --cleanup
-```
-
-The fixed ownership label and names are accident guards, not authentication.
-Only the designated test containers are appropriate targets. This is a
-point-to-point packet experiment, not a radio simulation, a traffic generator
-under load, or a production routing protocol. It does not automatically
-monitor traffic continuously, and twenty probes are not enough to establish
-network reliability. The baseline uses the common destination and the backup
-probe its link peer, so they are not identical end-to-end paths. A missing RTT
-or an unhealthy backup prevents a trial rather than being treated as success.
-
-## Optional: connect di-agent
-
-The bridge is off by default. It allows **only loopback HTTP origins**, sends
-no credentials, and refuses redirects. Run a separate, disposable local
-di-agent; do not point this demo at a production system. di-agent's endpoints
-have no authentication. The supplied config disables persistence, collectors,
-and relief, sets the owner to `transport-lab`, and uses suggestion-only review.
-Stopping it loses its state.
-
-Using a sibling checkout with a compatible Go toolchain and its dependencies:
-
-```sh
-# Terminal 1, from this project directory:
-cd ../di-agent/semantic-map/go
-go build -o /tmp/transport-lab-agent ./cmd/agent
-/tmp/transport-lab-agent -config ../../../transport-observability-lab/di-agent.example.yaml
-
-# Terminal 2, from this project directory:
-DI_AGENT_URL=http://127.0.0.1:8080 DI_AGENT_NODE_ID=transport-lab npm start
-```
-
-Check the Go requirements of your di-agent checkout; use its configured Go
-environment rather than installing or changing toolchains for this demo.
-If the checkout is elsewhere, use its actual paths. The node ID must match the
-agent's configured `node.id`. Choose an unused agent port in the example config
-and URL if 8080 is occupied.
-
-Every two seconds the bridge posts `link_available`, `link_utilization`,
-`packet_loss_ratio`, and `round_trip_delay_ms` under `link:a` and `link:b`.
-An unavailable link sends availability only; earlier values may remain in
-di-agent until its lifecycle marks them stale. If any post fails, the dashboard
-shows the error; a batch can be partially accepted and is retried on the next
-tick. Pause stops publishing. Select **Inspect local bridge candidates** to
-view candidate history; the agent's console is
-also available at <http://127.0.0.1:8080/ui/>.
-
-Discovery needs enough fresh, varying observations and can take several
-minutes or produce no candidates. Review the evidence and caveats rather than
-assuming a relationship was found. Correlation is not causation. The agent
-models these synthetic link subjects within its own node-local map; it is not
-a network-wide topology or route controller. Refer to the di-agent checkout's
-documentation for its current API and review behavior.
-
-## Deploy on Kubernetes
-
-Use an existing **trusted, disposable cluster**, not a production or shared
-cluster. The services and scenario controls have no authentication. Agent
-sidecars read node-wide cgroups and pod logs through read-only host mounts,
-and their insights are available through the dashboard. Do not deploy on a
-cluster with sensitive workloads or untrusted users, and do not expose the
-services publicly.
-
-The manifests require Linux nodes with cgroup v2, readable pod logs, and a
-`kubepods` or `kubepods.slice` directory immediately under `/sys/fs/cgroup`.
-The agent may not recognize other layouts or may need different read
-permissions. Cluster DNS and service networking must work. Sidecars listen on
-pod-local loopback, use rules-based review, and do not enable relief or persist
-their state. Qualifying persistent correlations can be confirmed automatically
-as associations, not causal relationships; they do not drive route decisions.
-
-### 1. Check the cluster
-
-From this project directory, confirm the context and available nodes:
-
-```sh
-kubectl config current-context
-kubectl get nodes -o wide
-kubectl get namespaces
-```
-
-Choose a deployment below. Check that its namespace does not already exist;
-do not apply the manifest over an unrelated namespace. Ensure the workers
-have sufficient CPU and memory.
-
-### 2. Build and distribute images
-
-The following commands build the app tags and the agent image. They assume a
-sibling `di-agent` checkout and its required Go toolchain; adjust the path and
-use that checkout's Go environment if needed. The static build is required by
-the agent image.
-
-```sh
-docker build -t transport-observability-lab:foundry-20261207 .
-docker build -t transport-observability-lab:dev .
+docker build -t transport-observability-lab:auto-routing-20261208 .
 AGENT_BUILD_DIR=$(mktemp -d)
 (cd ../di-agent/semantic-map/go && CGO_ENABLED=0 go build -o "$AGENT_BUILD_DIR/di-agent" ./cmd/agent)
 docker build -f deploy/agent.Dockerfile -t transport-lab-agent:dev "$AGENT_BUILD_DIR"
@@ -278,354 +46,161 @@ rm "$AGENT_BUILD_DIR/di-agent"
 rmdir "$AGENT_BUILD_DIR"
 ```
 
-Make the images available on **every node eligible to run the pods**. For a VM
-cluster using containerd, one option is to import them on each worker. The
-example requires SSH access and passwordless sudo already configured on that
-worker; replace `USER@WORKER` and repeat for every eligible worker:
+Make both images available to every eligible worker, for example by publishing
+them to a private registry and updating the image references, or importing them
+into each worker's container runtime. The manifests use `IfNotPresent`, so use
+a new tag or refresh each worker's cached image when rebuilding.
 
-```sh
-docker save transport-observability-lab:foundry-20261207 transport-observability-lab:dev transport-lab-agent:dev \
-  | ssh USER@WORKER 'sudo -A ctr -n k8s.io images import -'
+Create a **private file outside the repository** containing these three
+environment variables, with your own values:
+
+```text
+AZURE_FOUNDRY_ENDPOINT=https://YOUR-RESOURCE.openai.azure.com
+AZURE_FOUNDRY_DEPLOYMENT=YOUR-DEPLOYMENT
+AZURE_FOUNDRY_API_KEY=YOUR-KEY
 ```
 
-Alternatively, publish images to a registry accessible to the nodes and
-update the image references in the chosen manifest. The manifests use
-`IfNotPresent`: after rebuilding a tag, ensure workers have the new image or
-use a new tag, rather than relying on an existing cached image. Imported
-images remain in the workers' containerd cache.
-
-### 3. Deploy the distributed domain lab
-
-`deploy/distributed.yaml` creates namespace `transport-distributed-demo`: a
-dashboard and separate optical, microwave and IP pods, each with a di-agent
-sidecar.
-The dashboard and domain services must use the same unified image version.
-Updating the domain deployments restarts their sidecars and loses their
-in-memory discovery evidence; the dashboard scenario and route also reset.
-Prometheus data on its existing PVC is not reset by those rollouts.
+Use a tool-capable Azure deployment. Restrict access to the file and Kubernetes
+Secret; never commit them. API calls may incur cost.
 
 ```sh
-kubectl apply -f deploy/distributed.yaml
-kubectl -n transport-distributed-demo rollout status deployment/dashboard
-kubectl -n transport-distributed-demo rollout status deployment/domain-optical
-kubectl -n transport-distributed-demo rollout status deployment/domain-microwave
-kubectl -n transport-distributed-demo rollout status deployment/domain-ip
-kubectl -n transport-distributed-demo get pods -o wide
+kubectl config current-context
+kubectl get nodes
+kubectl get namespaces
+# Create the namespace only if it does not already exist:
+kubectl create namespace transport-distributed-demo
+kubectl -n transport-distributed-demo create secret generic transport-foundry \
+  --from-env-file=/secure/path/foundry.env
+```
+
+If the namespace or Secret already exists, inspect it and use your approved
+secret-management procedure rather than overwriting it. Updating the Secret
+requires an approved dashboard rollout to load new environment variables.
+
+### 2. Deploy and open
+
+```sh
+kubectl apply -k deploy
+kubectl -n transport-distributed-demo wait --for=condition=available deployment --all --timeout=180s
+kubectl -n transport-distributed-demo get pods,pvc
 kubectl -n transport-distributed-demo port-forward svc/dashboard 8787:8787
 ```
 
-Open <http://127.0.0.1:8787>. Select a **Network scenario** at the top. The
-dashboard coordinates scenario and route revisions, and each service publishes
-the corresponding shared synthetic sample with its own node and pod identity.
-Services may temporarily show different revisions. A failed poll is reported
-and does not publish replacement samples. Restarting the dashboard resets the
-scenario and route; restarting an agent loses its evidence.
-
-The topology and measurements are synthetic: optical fronthaul is distinct
-from fiber and microwave IP backhaul. Faults affect the relevant path and
-recommendation but never change routes without a user-approved trial. The
-control waveform is independent of the faults.
-
-The interactive map uses fictional coordinates near Helsinki, not actual
-Ericsson, base-station or network-device locations. Lines are schematic and
-do not represent actual routes, radio coverage or physical-distance models.
-Zoom or pan, select markers, and click a line or its corresponding button to
-inspect a link. The map uses OpenStreetMap tiles: the browser needs internet
-access and contacts `tile.openstreetmap.org` directly, disclosing its IP address
-and normal browser request metadata to the tile provider. Without tiles the
-synthetic topology still appears on a blank background.
-
-The topology colors fiber and microwave using the simulated path thresholds
-and colors optical using received power below -22 dBm. Microwave capacity
-below 100 Mbit/s also marks microwave as degraded.
-Gray means unknown, stale, mismatched scenario revision or unmeasured, not
-healthy. The logical interconnect has no link-specific measurements. Fiber
-uses simulated path A measurements, not a physical fiber measurement. Select a
-link for readable details; this does not change a route.
-
-Select **Refresh discovery evidence** beside the recommendation to inspect
-the microwave agent's candidates for signal or capacity versus path B IP loss,
-and compare them with the independent control signal. **Inspect separate agent
-maps** lists all candidates. Each sidecar owns a separate node-local map, even
-if two pods share a node; maps are not merged.
-
-The microwave service publishes signal, capacity, path B IP loss and the
-control waveform to its own sidecar using the microwave link subject and its
-actual node ID. Path B IP loss is a synthetic probe even while B is on standby,
-not observed packet traffic or a sample forwarded from the IP pod. When B is
-unavailable, no path B loss or control sample is published. The IP service
-continues to publish the active path's IP metrics to its own agent.
-
-The varying microwave fault and B loss share a driver by construction; the
-control formula does not use it. A relationship may still be missed or the
-control may produce a spurious candidate. No candidate means only that no
-tested pair met the agent's criteria, not proof of independence. Candidates
-are associations, not proof of causation, and do not drive route decisions.
-Discovery can take minutes, and results can change or be deferred.
-
-### Deterministic path A workflow
-
-The **Path A investigation** panel monitors the active simulated path A. After
-three distinct, consecutive fresh degraded samples, it checks the alternative
-using the existing route rules and captures path, optical, microwave and IP
-measurements. It also checks each distributed agent's candidate history when
-configured; failed or unavailable agents are shown explicitly. This discovery
-evidence is contextual, may be historical, and does not determine the proposal.
-No LLM is used.
-
-If B is available, healthy, and improves both loss and delay, the workflow asks
-for operator approval. Approval checks the current proposal and safety rules
-again before starting the existing simulated trial. Three fresh verification
-samples decide whether to keep the route or roll back; a timeout, unavailable
-path or stale telemetry also causes rollback. The timeline shows the outcome.
-If the backup is unsuitable or telemetry is paused or stale, the workflow
-does not switch. Dismissed and completed workflows do not retry automatically;
-select a scenario again or reset the simulation to start a new one.
-
-The separate **Manual trial** button retains the original immediate
-recommendation flow and does not wait for the workflow's detection samples.
-This first workflow does not remediate an optical fronthaul fault, investigate
-all faults autonomously, or operate real network equipment. Its state and
-timeline are in memory and are lost when the dashboard restarts.
-
-### Optional: Azure Foundry investigation
-
-The optional investigator calls the Azure OpenAI-compatible v1 Chat Completions
-API. It requires a Foundry resource and a model deployment that supports
-function calling through that API. Compatible models differ; for example, some
-reasoning models have additional tool-calling restrictions. See Microsoft's
-[function calling guide](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/function-calling).
-This integration uses an API key, not managed identity.
-
-Set these variables in the server's environment using your usual secure secret
-management, then start the server:
-
-| Variable | Value |
-| --- | --- |
-| `AZURE_FOUNDRY_ENDPOINT` | `https://YOUR-RESOURCE.openai.azure.com` or `https://YOUR-RESOURCE.services.ai.azure.com` |
-| `AZURE_FOUNDRY_DEPLOYMENT` | Your tool-capable model deployment name |
-| `AZURE_FOUNDRY_API_KEY` | Resource API key; never commit it or put it in frontend code |
-
-All three are required when enabling the feature. Without them it is disabled.
-For Kubernetes, supply them to the dashboard container via a separately managed
-Kubernetes Secret; do not put credentials in the checked-in manifest. For
-example, prepare an owner-readable-only env file **outside the repository**
-containing the three variable names and their values, then after deploying:
+In another terminal:
 
 ```sh
-kubectl -n transport-distributed-demo create secret generic transport-foundry \
-  --from-env-file=/secure/path/foundry.env
-kubectl -n transport-distributed-demo set env deployment/dashboard --from=secret/transport-foundry
-kubectl -n transport-distributed-demo rollout status deployment/dashboard
-```
-
-Use your own secure file path and secret-management process. Setting the
-environment rolls out the dashboard and resets its in-memory scenario and
-workflow; get approval before doing so in a shared cluster. Restrict Secret and
-workload access and use a trusted lab.
-
-After a workflow has captured evidence, click **Investigate with Azure Foundry**.
-Only that action sends data to Azure: fictional topology, synthetic path and
-domain measurements, the rule-based proposal and filtered candidate metric
-names/statuses. Candidate node identities, arbitrary properties, raw agent state,
-and agent error messages are not sent. Review Azure data handling and costs
-before enabling it; never use this lab to send real or sensitive telemetry.
-Model tool calls and responses are bounded. The UI shows the read-only tools
-used and flags old explanations when workflow state changes.
-
-The model is advisory and may be incorrect. It cannot invoke route controls,
-approve a trial or change simulator state. Existing deterministic checks,
-operator approval, verification and rollback remain in effect even if Azure
-is unavailable. The application does not automatically retry failed requests.
-
-For the agent's own console, in separate terminals:
-
-```sh
-kubectl -n transport-distributed-demo port-forward deployment/domain-microwave 8081:8080
-kubectl -n transport-distributed-demo port-forward deployment/domain-optical 8082:8080
-kubectl -n transport-distributed-demo port-forward deployment/domain-ip 8083:8080
-```
-
-Open <http://127.0.0.1:8081/ui/> (or ports 8082 and 8083). The consoles and
-APIs have no authentication and allow changes to the agent's map; keep the
-port-forwards on loopback and use only a trusted cluster.
-
-#### Demonstrating the experiment
-
-1. Start the dashboard and Grafana port-forwards, then observe normal data for
-   a few minutes. In the microwave agent console, open **Discovery**.
-2. Select **Fiber path A degraded**, approve **Try path B**, and wait for the
-   verification to finish. Select **Varying microwave fault**. The map shows
-   degraded active B; Grafana shows signal, capacity, path B IP loss and the
-   control waveform. Allow several minutes for observations to accumulate.
-3. Use **Refresh discovery evidence**. Discuss the candidate's status, paired
-   observations and p-value if one appears; compare with the control. Do not
-   promise a candidate or treat the score as causal proof.
-4. Review the rule-based recommendation and explicitly approve **Try path A**.
-   The route change is simulated and verified against three samples.
-5. To show rollback, reset, select **Fiber degraded · microwave fails after
-   switch**, approve the trial, and watch the audit trail and map return to A.
-   The rollback scenario is a separate demonstration from the varying fault.
-
-For an interview, rehearse and record a short walkthrough beforehand. Explain
-what data is synthetic, why the control is included, what evidence appeared
-or did not appear, and why approval and rollback remain separate from
-correlation discovery. Describe AI-assisted development only as actually used.
-
-### Optional: store and graph telemetry
-
-After deploying the distributed lab, apply the monitoring manifest:
-
-```sh
-kubectl apply -f deploy/monitoring.yaml
-kubectl -n transport-distributed-demo rollout status deployment/transport-prometheus
-kubectl -n transport-distributed-demo rollout status deployment/transport-grafana
-kubectl -n transport-distributed-demo get pvc transport-prometheus-data
 kubectl -n transport-distributed-demo port-forward svc/transport-grafana 3000:3000
 ```
 
-In another terminal, keep the dashboard port-forward from above running.
-Select a topology link and open **Open telemetry graphs in Grafana**, or visit
-<http://127.0.0.1:3000/d/transport-lab/transport-telemetry>. Optical and
-microwave links filter the domain; the IP filter shows the active path's IP
-metrics, not physical fiber measurements. Older samples collected before the
-unified simulation may use different synthetic IP semantics. Grafana is provisioned with anonymous viewer access
-for this trusted lab and has no persistent dashboard changes. Prometheus and
-Grafana services are unauthenticated or anonymously accessible within the
-cluster: do not expose them publicly or use them with untrusted users.
-
-Each service exposes Prometheus-format synthetic metrics at `/metrics`, with
-domain, node and pod identity. Prometheus scrapes every five seconds, so it
-does not capture every two-second simulator observation. Fresh values disappear
-after ten seconds without a new observation; freshness and agent-publication
-status are graphed separately. Scrape failures and absent series are not zero
-or evidence of good health. Prometheus retains up to seven days or 1 GB of
-blocks on a 2 GiB PVC (whichever retention limit is reached first); the PVC
-requires a suitable default StorageClass and stays in the namespace until
-deleted. Retention is not an exact disk quota: the write-ahead log and other
-files also need space. Inspect the PVC and logs if storage or startup fails.
-Deleting the namespace deletes its PVC and may delete its backing volume and
-history, depending on the StorageClass reclaim policy.
-
-### Oracle public demo
-
-The `deploy-oke/` overlay is separate from the local VM deployment. It uses
-namespace `transport-observability-lab`, digest-pinned private GHCR images and
-the separately provisioned `ghcr-pull` Secret. Domain agents have no host
-mounts, collectors or Kubernetes credentials. They accept loopback ingestion,
-show their UI, review qualifying discoveries at `rules` level and disable
-relief. Their public proxies allow only selected read-only endpoints.
-
-The owner has explicitly chosen **login-free viewing and simulator controls**.
-Anyone who can reach the dashboard can change the shared scenario, pause,
-reset or approve simulated trials. Do not use this public overlay with real
-network controls, sensitive observations or untrusted content. The gateway
-does not expose agent ingestion/mutation or Azure investigation requests.
-Grafana uses anonymous Viewer access, not administrator access; only its
-datasource-query endpoint accepts public POST requests, not login or mutation
-endpoints. Raw Prometheus is not exposed publicly.
-
-| Interface | Public URL |
-| --- | --- |
-| Transport dashboard | <https://79.76.63.179:9445/> |
-| Grafana telemetry | <https://79.76.63.179:9446/d/transport-lab/transport-telemetry> |
-| Optical agent, read-only | <https://79.76.63.179:9447/ui/> |
-| Microwave agent, read-only | <https://79.76.63.179:9448/ui/> |
-| IP agent, read-only | <https://79.76.63.179:9449/ui/> |
-
-The gateway reuses the existing public-IP TLS certificate and adds ports to
-the existing Traefik LoadBalancer, without changing its IP or the original
-ports 80, 443, 9443 and 9444. Updating its static entry points rolls out Traefik
-and can briefly interrupt those existing services. The OCI cloud controller
-manages matching public ingress and backend NodePort security-list rules.
-Do not recreate the LoadBalancer or apply the workshop's public-demo overlay:
-that would affect other applications.
-
-From this repository, inspect the explicit OKE context before applying:
+Open the [dashboard](http://127.0.0.1:8787) and
+[Grafana](http://127.0.0.1:3000/d/transport-lab/transport-telemetry).
+To inspect an agent console, forward one sidecar at a time:
 
 ```sh
-context=context-di-agent-workshop-cchm77ryxua
-kubectl --context "$context" get nodes
-kubectl --context "$context" -n transport-observability-lab get secret ghcr-pull
-kubectl --context "$context" apply -k deploy-oke
-kubectl --context "$context" -n transport-observability-lab rollout status deployment
-
-# Only with approval to roll out the shared gateway:
-helm upgrade traefik traefik/traefik --version 42.3.2 \
-  --namespace ingress-system --kube-context "$context" --reuse-values \
-  -f deploy-oke/traefik-values.yaml --wait --timeout=5m
-kubectl --context "$context" apply -f deploy-oke/gateway.yaml
+kubectl -n transport-distributed-demo port-forward deployment/domain-microwave 8081:8080
 ```
 
-Do not apply a new tag without building, publishing, testing and updating the
-overlay's digest. The dashboard uses `LAB_PUBLIC_ORIGIN` to validate browser
-controls against the exact HTTPS origin without trusting forwarded headers.
-`GRAFANA_URL` supplies the public graph link through `/api/state`; its default
-remains the local Grafana URL for local deployments.
+Open <http://127.0.0.1:8081/ui/>. Replace `domain-microwave` with
+`domain-optical` or `domain-ip` for the other agents. Keep port-forwards on
+loopback: the agent's direct API can mutate its map.
 
-Prometheus uses a bounded 2 GiB `emptyDir`, with seven-day/1 GB block retention.
-No OCI block volume or PVC is created. History is lost when its pod is
-replaced; dashboard, Grafana and agent state are also ephemeral. Azure Foundry
-is **not configured on OKE** and its investigation endpoint is blocked by the
-public gateway even if a Secret is later installed.
+If the Secret is missing or incomplete, the dashboard reports Foundry as
+unavailable; create or fix it and roll out the dashboard with approval.
+Malformed endpoints fail startup explicitly. The dashboard and agents hold
+state in memory; replacing their pods resets it. Prometheus stores up to seven
+days or 1 GB of blocks on its 2 GiB PVC. Deleting the PVC or namespace may
+delete stored history.
 
-For private loopback access in separate trusted terminals:
+## Try the workflow
+
+1. Select either site's **Fiber backhaul** on the map or using its button,
+   then choose **Degrade**. After three fresh degraded samples, the workflow
+   automatically switches if the microwave backhaul is healthy and better on
+   both loss and delay.
+2. Three fresh measurements verify the simulated switch. Review the
+   measurements and agent evidence, or click **Investigate with Azure Foundry**
+   for an advisory explanation.
+3. Restoring fiber alone does not switch back. Degrading the active microwave
+   can trigger a switch to healthy fiber. To demonstrate rollback at Site 1,
+   reset and start the advanced rollback demonstration.
+
+Select any measured link and choose **Degrade**, **Make unavailable**, or
+**Restore**. Multiple link faults can coexist. Logical interconnects have no
+modeled telemetry or fault controls. Link conditions cannot be changed during
+verification or while telemetry is paused; reset before leaving the advanced
+rollback demonstration. For an unavailable backhaul, the simulator uses 100%
+loss and a 200 ms timeout for routing comparisons, not measured RTT.
+
+Foundry receives bounded synthetic evidence and filtered candidate summaries,
+not raw agent state. Its tools are read-only; it cannot approve or change a
+route. Domain-agent candidates can include either site and may be historical;
+they are not used to make the switching decision. Foundry may be wrong.
+No Azure call occurs until the button is clicked.
+The map uses OpenStreetMap tiles, so the browser contacts the tile provider.
+
+## Oracle public demo
+
+The Oracle overlay in `deploy-oke/` uses private GHCR images, no host mounts,
+loopback-only agent ingestion, read-only public agent proxies and temporary
+Prometheus storage. Agent review runs at `rules` level; relief is disabled.
+Prometheus history is lost when its pod is replaced.
+
+The existing public demo requires no login. **Anyone can change the shared
+simulator**, including fault controls and scenarios; never use real or sensitive
+data. Public agent mutation and public Azure investigation requests are
+blocked. The original workshop URLs and LoadBalancer must remain unchanged.
+
+| Interface | URL |
+| --- | --- |
+| Dashboard | <https://79.76.63.179:9445/> |
+| Grafana | <https://79.76.63.179:9446/d/transport-lab/transport-telemetry> |
+| Optical agent | <https://79.76.63.179:9447/ui/> |
+| Microwave agent | <https://79.76.63.179:9448/ui/> |
+| IP agent | <https://79.76.63.179:9449/ui/> |
+
+The Oracle overlay currently pins an earlier image that does not contain the
+two-site expansion or link controls. Build an AMD64 image and publish it before updating the
+app digest in `deploy-oke/kustomization.yaml` to the published digest. Use a
+scoped GitHub Packages token for publishing and the existing namespace-scoped
+`ghcr-pull` Secret for pulling. The Foundry defaults also require an Oracle
+namespace Secret. Neither change is automatically applied to a running cluster.
+
+```sh
+docker build --platform linux/amd64 \
+  -t ghcr.io/chuducanh242002/transport-observability-lab:auto-routing-20261208 .
+docker push ghcr.io/chuducanh242002/transport-observability-lab:auto-routing-20261208
+```
+
+After securely provisioning `transport-foundry` in
+`transport-observability-lab` and rolling out the updated image with approval,
+use a private port-forward to investigate:
 
 ```sh
 kubectl --context=context-di-agent-workshop-cchm77ryxua \
   -n transport-observability-lab port-forward svc/dashboard 8787:8787
-kubectl --context=context-di-agent-workshop-cchm77ryxua \
-  -n transport-observability-lab port-forward svc/transport-grafana 3000:3000
-kubectl --context=context-di-agent-workshop-cchm77ryxua \
-  -n transport-observability-lab port-forward svc/agent-microwave-viewer 8081:8090
 ```
 
-The direct dashboard port-forward is HTTP, while browser POST validation still
-expects `LAB_PUBLIC_ORIGIN`. Use the public HTTPS dashboard for browser controls;
-trusted API clients may omit `Origin`. Keep all port-forwards on loopback.
+Open <http://127.0.0.1:8787> and use the AI button there. The public dashboard
+shows the private-access instruction instead. Do not expose the port-forward.
+Changes to secrets, deployments or the shared gateway require approval; a
+dashboard rollout resets its in-memory state. Do not apply the workshop
+public-demo overlay, which also changes other applications.
 
-### Alternative: single-service domain lab
+## Standalone and packet experiments
 
-`deploy/kubernetes.yaml` creates a separate namespace,
-`transport-observability-demo`, with one synthetic domain-telemetry service
-and its di-agent sidecar. Its varying `telemetry_work_ms` workload is submitted
-under its actual pod UID so the agent can compare it with pod cgroup readings.
-It is a demonstration workload, not production traffic.
+For the standalone simulator, run `npm ci`, `npm run build`, then `npm start`,
+and open <http://127.0.0.1:8787>. It does not start the distributed agents or
+monitoring. Foundry uses the same three environment variables if configured.
+This unauthenticated mode binds to loopback by default.
 
-```sh
-kubectl apply -f deploy/kubernetes.yaml
-kubectl -n transport-observability-demo rollout status deployment/domain-telemetry
-kubectl -n transport-observability-demo rollout status deployment/dashboard
-kubectl -n transport-observability-demo get pods -o wide
-kubectl -n transport-observability-demo port-forward svc/dashboard 8787:8787
-```
+The separate `network-lab/` Containerlab experiment sends real ICMP probes
+between isolated containers and changes a route **only inside that lab**. It
+does not feed the dashboard automatically. Read `network-lab/experiment.mjs`
+and `network-lab/transport.clab.yml` before deploying it; it needs Docker,
+Containerlab, Linux netem and permission to create network namespaces.
 
-The legacy single-service domain metrics remain independent and are not shown
-in the unified dashboard. They remain available through `/api/domains` and
-`/api/domain-insights`. Some metrics share a driver by construction; missing or
-not-yet-tested evidence is not proof of no relationship.
+## Development
 
-### Stop and clean up
-
-Stop the port-forward with Ctrl+C. To remove a lab, first confirm the current
-context and verify that the namespace contains only resources you intend to
-remove. Then delete only the chosen namespace:
-
-```sh
-kubectl delete namespace transport-distributed-demo
-# Or, for the single-service lab:
-kubectl delete namespace transport-observability-demo
-```
-
-The Kubernetes deployments do not change network routes. The optional
-Containerlab experiment is separate.
-
-## Verify
-
-```sh
-npm test
-```
-
-The tests cover simulation decisions, rollback, domain faults, HTTP controls
-and bridge behavior. Running Kubernetes and packet-level integration checks
-is separate from the unit tests.
+Run `npm test` for the TypeScript build and Node.js tests. Main directories:
+`src/` (server and simulation), `frontend/` (UI), `deploy/` (standard
+Kubernetes stack), `deploy-oke/` (Oracle overlay), and `test/`.

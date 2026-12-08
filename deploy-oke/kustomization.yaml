@@ -68,6 +68,9 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/env/-
         value: {name: GRAFANA_URL, value: "https://79.76.63.179:9446/d/transport-lab/transport-telemetry"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: LAB_PRIVATE_ORIGIN, value: "http://127.0.0.1:8787"}
   - target:
       kind: PersistentVolumeClaim
       name: transport-prometheus-data
