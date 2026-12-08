@@ -11,98 +11,146 @@ function fixture() {
   return { lab, tick(ms = 2000) { now += ms; return lab.tick(); }, advance(ms) { now += ms; } };
 }
 
-function detect(f) {
-  f.lab.setScenario('degraded');
-  f.tick();
-  f.tick();
-  return f.lab.snapshot().workflow;
+for (const [siteId, fiber, microwave] of [
+  ['site-1', 'fiber-backhaul', 'microwave-backhaul'],
+  ['site-2', 'site-2-fiber-backhaul', 'site-2-microwave-backhaul'],
+]) {
+  test(`${siteId} automatically switches in either direction only on active faults`, () => {
+    const f = fixture();
+    f.lab.setLinkCondition(fiber, 'degraded');
+    let site = f.lab.snapshot().sites[siteId];
+    assert.equal(site.workflow.samples, 1);
+    f.lab.tick();
+    assert.equal(f.lab.snapshot().sites[siteId].workflow.samples, 1);
+    f.tick();
+    assert.equal(f.lab.snapshot().sites[siteId].route, 'A');
+    f.tick();
+    site = f.lab.snapshot().sites[siteId];
+    assert.equal(site.route, 'B');
+    assert.equal(site.workflow.status, 'verifying');
+    assert.equal(site.workflow.proposal.to, 'B');
+    f.tick(); f.tick(); f.tick();
+    site = f.lab.snapshot().sites[siteId];
+    assert.equal(site.route, 'B');
+    assert.equal(site.workflow.status, 'completed');
+    f.lab.setLinkCondition(fiber, 'healthy');
+    f.tick(); f.tick(); f.tick();
+    assert.equal(f.lab.snapshot().sites[siteId].route, 'B');
+    f.lab.setLinkCondition(microwave, 'degraded');
+    f.tick(); f.tick();
+    assert.equal(f.lab.snapshot().sites[siteId].route, 'A');
+    f.tick(); f.tick(); f.tick();
+    assert.equal(f.lab.snapshot().sites[siteId].workflow.status, 'completed');
+  });
+
+  test(`${siteId} blocks an unhealthy backup and pauses or stale samples`, () => {
+    const f = fixture();
+    f.lab.setLinkCondition(microwave, 'unavailable');
+    f.lab.setLinkCondition(fiber, 'unavailable');
+    f.tick(); f.tick();
+    assert.equal(f.lab.snapshot().sites[siteId].workflow.status, 'blocked');
+    assert.equal(f.lab.snapshot().sites[siteId].route, 'A');
+    f.lab.setLinkCondition(microwave, 'healthy');
+    f.lab.setPaused(true);
+    f.tick(7000);
+    assert.equal(f.lab.snapshot().sites[siteId].route, 'A');
+    f.lab.setPaused(false);
+    f.advance(6001);
+    assert.equal(f.lab.snapshot().sites[siteId].workflow.status, 'blocked');
+    assert.equal(f.lab.snapshot().sites[siteId].route, 'A');
+    f.tick(); f.tick(); f.tick();
+    assert.equal(f.lab.snapshot().sites[siteId].route, 'B');
+  });
 }
 
-test('workflow waits for distinct degraded samples and verifies an approved trial', () => {
+test('simultaneous site faults start and verify independently', () => {
   const f = fixture();
-  f.lab.setScenario('degraded');
-  assert.equal(f.lab.snapshot().workflow.samples, 1);
-  f.lab.tick();
-  assert.equal(f.lab.snapshot().workflow.samples, 1);
-  f.tick();
-  assert.equal(f.lab.snapshot().workflow.status, 'collecting');
-  f.tick();
-  const proposal = f.lab.snapshot().workflow;
-  assert.equal(proposal.status, 'awaiting-approval');
-  assert.equal(proposal.samples, 3);
-  assert.equal(proposal.proposal.to, 'B');
-  assert.equal(proposal.evidence.pathA.loss, f.lab.measurements.A.loss);
-  assert.equal(f.lab.route, 'A');
-  f.lab.workflow.approve(f.lab, proposal.id);
-  assert.equal(f.lab.snapshot().workflow.status, 'verifying');
+  f.lab.setLinkCondition('fiber-backhaul', 'degraded');
+  f.lab.setLinkCondition('site-2-fiber-backhaul', 'degraded');
+  f.tick(); f.tick();
+  let state = f.lab.snapshot();
+  for (const id of ['site-1', 'site-2']) {
+    assert.equal(state.sites[id].route, 'B');
+    assert.equal(state.sites[id].workflow.status, 'verifying');
+    assert.equal(state.sites[id].workflow.evidence.pathA.loss, state.sites[id].measurements.A.loss);
+  }
   f.tick(); f.tick(); f.tick();
-  assert.equal(f.lab.snapshot().workflow.status, 'completed');
-  assert.equal(f.lab.route, 'B');
-  assert.match(f.lab.snapshot().workflow.reason, /Kept/);
+  state = f.lab.snapshot();
+  for (const id of ['site-1', 'site-2']) assert.equal(state.sites[id].workflow.status, 'completed');
 });
 
-test('unavailable backup, pause, stale telemetry and outdated approvals block a workflow switch', () => {
+test('one site switching does not reset the other site detection window', () => {
   const f = fixture();
-  f.lab.setScenario('backup-unavailable');
-  f.tick(); f.tick();
-  assert.equal(f.lab.snapshot().workflow.status, 'blocked');
-  assert.match(f.lab.snapshot().workflow.reason, /unavailable/);
-  assert.throws(() => f.lab.workflow.approve(f.lab, f.lab.workflow.id), /no longer available/);
-  const proposal = detect(f);
-  f.lab.setPaused(true);
-  assert.throws(() => f.lab.workflow.approve(f.lab, proposal.id), /no longer available/);
-  assert.equal(f.lab.route, 'A');
-  f.lab.setPaused(false);
-  f.tick(); f.tick();
-  const freshProposal = f.lab.snapshot().workflow;
-  assert.equal(freshProposal.status, 'awaiting-approval');
-  assert.notEqual(freshProposal.id, proposal.id);
-  f.advance(6001);
-  assert.throws(() => f.lab.workflow.approve(f.lab, freshProposal.id), /no longer available/);
-  assert.equal(f.lab.route, 'A');
+  f.lab.setLinkCondition('fiber-backhaul', 'degraded');
+  f.tick();
+  f.lab.setLinkCondition('site-2-fiber-backhaul', 'degraded');
+  f.tick();
+  assert.equal(f.lab.snapshot().sites['site-1'].route, 'B');
+  assert.equal(f.lab.snapshot().sites['site-2'].workflow.samples, 2);
+  f.tick();
+  assert.equal(f.lab.snapshot().sites['site-2'].route, 'B');
 });
 
-test('workflow rolls back, avoids repeated proposals, and lets the operator dismiss', () => {
+test('site 2 rolls back if its new backhaul fails while site 1 remains unchanged', () => {
+  const f = fixture();
+  f.lab.setLinkCondition('site-2-fiber-backhaul', 'degraded');
+  f.tick(); f.tick();
+  assert.equal(f.lab.snapshot().sites['site-2'].route, 'B');
+  f.lab.faults['site-2-microwave-backhaul'] = 'unavailable';
+  f.tick();
+  const state = f.lab.snapshot();
+  assert.equal(state.sites['site-2'].route, 'A');
+  assert.equal(state.sites['site-2'].workflow.status, 'rolled-back');
+  assert.equal(state.sites['site-1'].route, 'A');
+  f.tick(); f.tick(); f.tick();
+  assert.equal(f.lab.snapshot().sites['site-2'].workflow.status, 'rolled-back');
+});
+
+test('a verification sample that is degraded causes rollback even if it improves on baseline', () => {
+  const f = fixture();
+  f.lab.setLinkCondition('site-2-fiber-backhaul', 'unavailable');
+  f.tick(); f.tick();
+  f.lab.faults['site-2-microwave-backhaul'] = 'degraded';
+  f.tick(); f.tick(); f.tick();
+  assert.equal(f.lab.snapshot().sites['site-2'].route, 'A');
+  assert.equal(f.lab.snapshot().sites['site-2'].workflow.status, 'rolled-back');
+});
+
+test('completed decision evidence remains available while the active path stays healthy', () => {
+  const f = fixture();
+  f.lab.setLinkCondition('site-2-fiber-backhaul', 'degraded');
+  f.tick(); f.tick(); f.tick(); f.tick(); f.tick();
+  const completed = f.lab.snapshot().sites['site-2'].workflow;
+  f.tick(); f.tick();
+  const later = f.lab.snapshot().sites['site-2'].workflow;
+  assert.equal(later.status, 'completed');
+  assert.equal(later.id, completed.id);
+  assert.deepEqual(later.evidence, completed.evidence);
+});
+
+test('rollback does not repeatedly retry the same fault', () => {
   const f = fixture();
   f.lab.setScenario('rollback');
   f.tick(); f.tick();
-  f.lab.workflow.approve(f.lab, f.lab.snapshot().workflow.id);
+  assert.equal(f.lab.snapshot().workflow.status, 'verifying');
   f.tick(); f.tick(); f.tick();
   assert.equal(f.lab.snapshot().workflow.status, 'rolled-back');
   assert.equal(f.lab.route, 'A');
   f.tick(); f.tick(); f.tick();
   assert.equal(f.lab.snapshot().workflow.status, 'rolled-back');
-  const proposal = detect(f);
-  f.lab.workflow.dismiss(f.lab, proposal.id);
-  f.tick(); f.tick();
-  assert.equal(f.lab.snapshot().workflow.status, 'dismissed');
-  assert.equal(f.lab.route, 'A');
-  assert.throws(() => f.lab.workflow.approve(f.lab, proposal.id), /no longer available/);
-});
-
-test('a withdrawn proposal cannot be approved after the backup recovers', () => {
-  const f = fixture();
-  const proposal = detect(f);
-  f.lab.measurements.B.available = false;
-  assert.throws(() => f.lab.workflow.approve(f.lab, proposal.id), /no longer available/);
-  f.lab.measurements.B.available = true;
-  f.tick(); f.tick(); f.tick();
-  assert.equal(f.lab.snapshot().workflow.status, 'awaiting-approval');
-  assert.notEqual(f.lab.snapshot().workflow.id, proposal.id);
-  assert.throws(() => f.lab.workflow.approve(f.lab, proposal.id), /no longer available/);
   assert.equal(f.lab.route, 'A');
 });
 
-test('optical faults alone do not trigger a backhaul route proposal', () => {
+test('fronthaul faults do not change either site route', () => {
   const f = fixture();
-  f.lab.setScenario('optical-fault');
+  f.lab.setLinkCondition('site-2-optical-fronthaul', 'unavailable');
   f.tick(); f.tick(); f.tick();
-  assert.equal(f.lab.snapshot().workflow.status, 'monitoring');
-  assert.equal(f.lab.snapshot().workflow.proposal, null);
+  assert.equal(f.lab.snapshot().sites['site-1'].route, 'A');
+  assert.equal(f.lab.snapshot().sites['site-2'].route, 'A');
 });
 
-test('workflow API checks proposal identity and captures independent agent evidence', async (t) => {
-  const upstream = http.createServer((req, res) => {
+test('per-site workflow discovery remains separate and legacy approval is rejected', async (t) => {
+  const upstream = http.createServer((_req, res) => {
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ candidates: [{ FromID: 'microwave_signal_dbm@link', ToID: 'microwave_capacity_mbps@link', Status: 'confirmed' }] }));
   });
@@ -115,18 +163,19 @@ test('workflow API checks proposal identity and captures independent agent evide
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const post = (path, body) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const proposal = detect(f);
+  f.lab.setLinkCondition('site-2-fiber-backhaul', 'degraded');
+  f.tick(); f.tick();
   server.investigate();
-  for (let i = 0; i < 100 && f.lab.workflow.discovery.state === 'checking'; i++) {
+  for (let i = 0; i < 100 && f.lab.site2.workflow.discovery.state === 'checking'; i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+  const base = `http://127.0.0.1:${server.address().port}`;
   const state = await (await fetch(`${base}/api/state`)).json();
-  assert.equal(state.workflow.discovery.state, 'checked');
-  assert.equal(state.workflow.discovery.domains.microwave.candidates[0].status, 'confirmed');
-  assert.equal((await post('/api/workflow/approve', { id: proposal.id + 1 })).status, 400);
-  assert.equal(f.lab.route, 'A');
-  assert.equal((await post('/api/workflow/approve', { id: proposal.id })).status, 200);
-  assert.equal(f.lab.route, 'B');
+  assert.equal(state.sites['site-2'].workflow.discovery.state, 'checked');
+  assert.equal(state.sites['site-1'].workflow.discovery.state, 'not-requested');
+  assert.equal(state.sites['site-2'].workflow.discovery.domains.microwave.candidates[0].status, 'confirmed');
+  const response = await fetch(`${base}/api/workflow/approve`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 1 }),
+  });
+  assert.equal(response.status, 410);
 });

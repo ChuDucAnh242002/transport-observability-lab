@@ -1,12 +1,66 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TransportLab } from '../src/simulator.mjs';
+import { topology } from '../src/distributed.mjs';
 
 function fixture() {
   let now = 100000;
   const lab = new TransportLab(() => now);
   return { lab, tick(ms = 2000) { now += ms; return lab.tick(); }, advance(ms) { now += ms; } };
 }
+
+test('individual links can be degraded, made unavailable and restored independently', () => {
+  const { lab } = fixture();
+  for (const link of topology.links.filter((item) => item.domain)) {
+    lab.setLinkCondition(link.id, 'degraded');
+    let state = lab.snapshot();
+    const values = state.domainSample.links[link.id];
+    if (link.domain === 'optical') assert.ok(values.received_power_dbm < -22, link.id);
+    else assert.ok(values.loss_ratio >= 0.02, link.id);
+    lab.setLinkCondition(link.id, 'unavailable');
+    state = lab.snapshot();
+    assert.equal(state.domainSample.links[link.id].available, 0, link.id);
+    if (link.medium) assert.equal('loss_ratio' in state.domainSample.links[link.id], false, link.id);
+    lab.setLinkCondition(link.id, 'healthy');
+    state = lab.snapshot();
+    assert.equal(state.domainSample.links[link.id].available, 1, link.id);
+    assert.equal(state.faults[link.id], undefined);
+  }
+  lab.setLinkCondition('fiber-backhaul', 'degraded');
+  lab.setLinkCondition('site-2-microwave-backhaul', 'unavailable');
+  assert.equal(lab.snapshot().faults['fiber-backhaul'], 'degraded');
+  assert.equal(lab.snapshot().domainSample.links['site-2-microwave-backhaul'].available, 0);
+  lab.setLinkCondition('fiber-backhaul', 'healthy');
+  assert.equal(lab.snapshot().domainSample.links['site-2-microwave-backhaul'].available, 0);
+  lab.reset();
+  assert.deepEqual(lab.snapshot().faults, {});
+});
+
+test('link controls preserve workflow safety and support an unavailable active fiber', () => {
+  const f = fixture();
+  assert.throws(() => f.lab.setLinkCondition('site-interconnect', 'degraded'), /unmeasured/);
+  assert.throws(() => f.lab.setLinkCondition('fiber-backhaul', 'bad'), /Invalid/);
+  f.lab.setLinkCondition('fiber-backhaul', 'unavailable');
+  assert.equal(f.lab.snapshot().measurements.A.available, false);
+  assert.equal(f.lab.snapshot().recommendation.eligible, true);
+  f.lab.setLinkCondition('microwave-backhaul', 'unavailable');
+  assert.equal(f.lab.snapshot().recommendation.eligible, false);
+  f.lab.setLinkCondition('microwave-backhaul', 'healthy');
+  f.tick(); f.tick();
+  const proposal = f.lab.snapshot().workflow;
+  assert.equal(proposal.status, 'verifying');
+  assert.equal(f.lab.snapshot().route, 'B');
+  assert.throws(() => f.lab.setLinkCondition('fiber-backhaul', 'healthy'), /active trial/);
+  f.tick(); f.tick(); f.tick();
+  assert.equal(f.lab.snapshot().route, 'B');
+  assert.equal(f.lab.snapshot().workflow.status, 'completed');
+  f.lab.setPaused(true);
+  assert.throws(() => f.lab.setLinkCondition('fiber-backhaul', 'healthy'), /Resume/);
+  f.lab.setPaused(false);
+  f.lab.setScenario('rollback');
+  assert.deepEqual(f.lab.snapshot().faults, {});
+  assert.throws(() => f.lab.setLinkCondition('fiber-backhaul', 'healthy'), /advanced scenario/);
+});
 
 test('healthy path is not changed, degraded path recommends and verifies a better route', () => {
   const { lab, tick } = fixture();
