@@ -18,6 +18,19 @@ site interconnects are unmeasured. Each site has its own automatic
 switch-and-rollback workflow. Backhaul values represent simulated probes,
 including links not selected for routing.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    user([User]) <--> ui[React dashboard]
+    ui <--> lab[Simulator and API<br/>automatic route trials and rollback]
+    lab <-->|synthetic telemetry and discovery| domains[Optical, microwave and IP services<br/>with di-agent sidecars]
+    domains -->|metrics| prometheus[(Prometheus)]
+    prometheus --> grafana[Grafana]
+    grafana --> user
+    lab <-->|on-demand, read-only investigation| foundry[Azure Foundry<br/>advisory only]
+```
+
 ## Standard setup: distributed Kubernetes lab
 
 The standard deployment includes the dashboard, three di-agent sidecars,
