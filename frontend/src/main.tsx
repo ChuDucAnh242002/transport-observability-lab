@@ -8,6 +8,7 @@ import { activeLink, linkStatus } from './topology';
 import type { Link, Measurement, Observations, Result, Scenario, Simulation, Topology } from './topology';
 
 type LabState = Simulation & {
+  grafanaURL: string;
   scenario: string;
   recommendation: { eligible: boolean; reason: string; to?: 'A' | 'B' };
   trial: null | { samples: unknown[] };
@@ -246,7 +247,7 @@ function App() {
   }
 
   const link = distributed?.topology.links.find((item) => item.id === selected);
-  const grafana = new URL('http://127.0.0.1:3000/d/transport-lab/transport-telemetry');
+  const grafana = new URL(lab?.grafanaURL ?? 'http://127.0.0.1:3000/d/transport-lab/transport-telemetry');
   if (link?.domain) grafana.searchParams.set('var-domain', link.domain);
 
   return <>
@@ -286,7 +287,7 @@ function App() {
             {item.id} · {linkStatus(item, distributed.scenario, distributed.observations, lab)}{activeLink(item, lab) ? ' · ACTIVE' : ''}
           </button>)}</div>}
         {link && distributed ? <LinkDetail link={link} data={distributed} lab={lab} /> : <div className="link-detail">Select a link for details.</div>}
-        <p className="muted">Grafana requires a separate local port-forward; see the README.</p>
+        <p className="muted">Open Grafana at the configured address below. Local deployments need a Grafana port-forward.</p>
         <a href={grafana.toString()} target="_blank" rel="noopener noreferrer">Open telemetry graphs in Grafana</a>
       </section>
       <WorkflowPanel lab={lab} action={(path, value) => void action(path, value)} />

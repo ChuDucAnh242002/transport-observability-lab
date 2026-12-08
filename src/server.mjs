@@ -26,7 +26,18 @@ async function body(req) {
   return parsed;
 }
 
-export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null, foundry = null } = {}) {
+export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null, foundry = null,
+  publicOrigin = null, grafanaURL = 'http://127.0.0.1:3000/d/transport-lab/transport-telemetry' } = {}) {
+  if (publicOrigin !== null) {
+    const url = new URL(publicOrigin);
+    if (url.protocol !== 'https:' || url.origin !== publicOrigin || url.username || url.password) {
+      throw new Error('LAB_PUBLIC_ORIGIN must be an HTTPS origin without a path or credentials');
+    }
+  }
+  const grafana = new URL(grafanaURL);
+  if (!['http:', 'https:'].includes(grafana.protocol) || grafana.username || grafana.password) {
+    throw new Error('GRAFANA_URL must be an HTTP(S) URL without credentials');
+  }
   let investigatingWithAI = false;
   function investigate() {
     const workflow = lab.workflow;
@@ -76,7 +87,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
       } else if (req.method === 'GET' && url.pathname === '/api/state') {
         const state = lab.snapshot();
         investigate();
-        json(res, 200, { ...state, workflow: { ...state.workflow, discovery: lab.workflow.discovery }, ai: { enabled: !!foundry, busy: investigatingWithAI }, bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
+        json(res, 200, { ...state, grafanaURL: grafana.href, workflow: { ...state.workflow, discovery: lab.workflow.discovery }, ai: { enabled: !!foundry, busy: investigatingWithAI }, bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
       } else if (req.method === 'GET' && url.pathname === '/api/insights') {
         if (!bridge) return json(res, 503, { error: 'di-agent bridge is disabled' });
         try {
@@ -105,7 +116,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         }
       } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss', '/api/workflow/ai-investigate'].includes(url.pathname)) {
         const origin = req.headers.origin;
-        if ((origin && origin !== `http://${req.headers.host}`) || req.headers['sec-fetch-site'] === 'cross-site') {
+        if ((origin && origin !== (publicOrigin ?? `http://${req.headers.host}`)) || req.headers['sec-fetch-site'] === 'cross-site') {
           return json(res, 403, { error: 'Cross-origin requests are not allowed' });
         }
         const input = await body(req);
@@ -165,7 +176,9 @@ async function main() {
   const distributedURLs = process.env.DISTRIBUTED_DOMAINS === '1' ? {
     optical: 'http://domain-optical:9091', microwave: 'http://domain-microwave:9091', ip: 'http://domain-ip:9091',
   } : null;
-  const server = createLabServer({ lab, bridge, domainURL, distributedURLs, foundry: foundryFromEnv() });
+  const server = createLabServer({ lab, bridge, domainURL, distributedURLs, foundry: foundryFromEnv(),
+    publicOrigin: process.env.LAB_PUBLIC_ORIGIN ?? null,
+    grafanaURL: process.env.GRAFANA_URL });
   const host = process.env.LAB_BIND === 'cluster' ? '0.0.0.0' : '127.0.0.1';
   server.listen(port, host, () => console.log(`Transport lab listening on ${host}:${port}`));
   const timer = setInterval(() => {
