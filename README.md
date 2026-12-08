@@ -29,6 +29,7 @@ not shown in the dashboard.
 - `src/`: dashboard server, simulators and di-agent bridge.
 - `frontend/`: React and TypeScript dashboard.
 - `deploy/`: Kubernetes manifests and agent image definition.
+- `deploy-oke/`: isolated Oracle overlay and method-restricted public demo ports.
 - `network-lab/`: isolated Containerlab topology and packet experiment.
 - `test/`: Node.js tests.
 - `di-agent.example.yaml`: configuration for the optional local bridge.
@@ -505,6 +506,83 @@ deleted. Retention is not an exact disk quota: the write-ahead log and other
 files also need space. Inspect the PVC and logs if storage or startup fails.
 Deleting the namespace deletes its PVC and may delete its backing volume and
 history, depending on the StorageClass reclaim policy.
+
+### Oracle public demo
+
+The `deploy-oke/` overlay is separate from the local VM deployment. It uses
+namespace `transport-observability-lab`, digest-pinned private GHCR images and
+the separately provisioned `ghcr-pull` Secret. Domain agents have no host
+mounts, collectors or Kubernetes credentials. They accept loopback ingestion,
+show their UI, review qualifying discoveries at `rules` level and disable
+relief. Their public proxies allow only selected read-only endpoints.
+
+The owner has explicitly chosen **login-free viewing and simulator controls**.
+Anyone who can reach the dashboard can change the shared scenario, pause,
+reset or approve simulated trials. Do not use this public overlay with real
+network controls, sensitive observations or untrusted content. The gateway
+does not expose agent ingestion/mutation or Azure investigation requests.
+Grafana uses anonymous Viewer access, not administrator access; only its
+datasource-query endpoint accepts public POST requests, not login or mutation
+endpoints. Raw Prometheus is not exposed publicly.
+
+| Interface | Public URL |
+| --- | --- |
+| Transport dashboard | <https://79.76.63.179:9445/> |
+| Grafana telemetry | <https://79.76.63.179:9446/d/transport-lab/transport-telemetry> |
+| Optical agent, read-only | <https://79.76.63.179:9447/ui/> |
+| Microwave agent, read-only | <https://79.76.63.179:9448/ui/> |
+| IP agent, read-only | <https://79.76.63.179:9449/ui/> |
+
+The gateway reuses the existing public-IP TLS certificate and adds ports to
+the existing Traefik LoadBalancer, without changing its IP or the original
+ports 80, 443, 9443 and 9444. Updating its static entry points rolls out Traefik
+and can briefly interrupt those existing services. The OCI cloud controller
+manages matching public ingress and backend NodePort security-list rules.
+Do not recreate the LoadBalancer or apply the workshop's public-demo overlay:
+that would affect other applications.
+
+From this repository, inspect the explicit OKE context before applying:
+
+```sh
+context=context-di-agent-workshop-cchm77ryxua
+kubectl --context "$context" get nodes
+kubectl --context "$context" -n transport-observability-lab get secret ghcr-pull
+kubectl --context "$context" apply -k deploy-oke
+kubectl --context "$context" -n transport-observability-lab rollout status deployment
+
+# Only with approval to roll out the shared gateway:
+helm upgrade traefik traefik/traefik --version 42.3.2 \
+  --namespace ingress-system --kube-context "$context" --reuse-values \
+  -f deploy-oke/traefik-values.yaml --wait --timeout=5m
+kubectl --context "$context" apply -f deploy-oke/gateway.yaml
+```
+
+Do not apply a new tag without building, publishing, testing and updating the
+overlay's digest. The dashboard uses `LAB_PUBLIC_ORIGIN` to validate browser
+controls against the exact HTTPS origin without trusting forwarded headers.
+`GRAFANA_URL` supplies the public graph link through `/api/state`; its default
+remains the local Grafana URL for local deployments.
+
+Prometheus uses a bounded 2 GiB `emptyDir`, with seven-day/1 GB block retention.
+No OCI block volume or PVC is created. History is lost when its pod is
+replaced; dashboard, Grafana and agent state are also ephemeral. Azure Foundry
+is **not configured on OKE** and its investigation endpoint is blocked by the
+public gateway even if a Secret is later installed.
+
+For private loopback access in separate trusted terminals:
+
+```sh
+kubectl --context=context-di-agent-workshop-cchm77ryxua \
+  -n transport-observability-lab port-forward svc/dashboard 8787:8787
+kubectl --context=context-di-agent-workshop-cchm77ryxua \
+  -n transport-observability-lab port-forward svc/transport-grafana 3000:3000
+kubectl --context=context-di-agent-workshop-cchm77ryxua \
+  -n transport-observability-lab port-forward svc/agent-microwave-viewer 8081:8090
+```
+
+The direct dashboard port-forward is HTTP, while browser POST validation still
+expects `LAB_PUBLIC_ORIGIN`. Use the public HTTPS dashboard for browser controls;
+trusted API clients may omit `Origin`. Keep all port-forwards on loopback.
 
 ### Alternative: single-service domain lab
 
