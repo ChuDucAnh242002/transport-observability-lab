@@ -16,7 +16,35 @@ and microwave backhaul. The three fronthaul and four backhaul links have
 separate synthetic telemetry in the domain agents and Grafana. The logical
 site interconnects are unmeasured. Each site has its own automatic
 switch-and-rollback workflow. Backhaul values represent simulated probes,
-including links not selected for routing.
+including links not selected for routing. The browser requests OpenStreetMap
+tiles first and falls back to OpenTopoMap if those tiles fail; both providers
+need browser network access. Their attribution appears on the map.
+
+## Service-policy simulation
+
+The dashboard lists an interactive service at Site 1 and an uplink-heavy
+service at Site 2, from a fictional radio unit to the core gateway. Their
+traversed fronthaul, logical interconnect and active backhaul are shown.
+Each has fixed uplink demand and a minimum delivered throughput and maximum
+loss; the interactive service also has RTT and jitter limits. A route trial
+requires the destination to pass all modeled checks for its site's services
+as well as the existing link rules. Each verification sample must also pass
+those checks or the trial rolls back. This remains a whole-site route change,
+not per-service routing or 5G slicing.
+The existing link-degradation thresholds still trigger trials; a service-only
+violation does not independently trigger an automatic switch.
+
+The delivered throughput is a **backhaul estimate**, not end-to-end measured
+traffic: `min(demand, capacity * (1 - utilization)) * (1 - loss)`. Fiber
+capacity is assumed to be 500 Mbit/s; microwave uses its simulated capacity.
+Utilization is background load, and demand does not change it. Jitter is an
+illustrative proxy of 10% of backhaul RTT, not a packet-jitter measurement.
+No shared-service contention or dynamic traffic is modeled. Optical power
+below -22 dBm is an uncertain fronthaul risk, not proof of an SLA violation;
+an unavailable fronthaul is a violation and cannot be fixed by switching
+backhaul. Paused, stale or missing inputs produce unknown checks. Because
+fronthaul packet performance and the interconnect are unmeasured, a pass
+means only that the modeled checks pass, not that an end-to-end SLA is met.
 
 ## Architecture
 
@@ -47,22 +75,43 @@ Review cluster context and permissions before deploying.
 
 ### 1. Prepare images and credentials
 
-From this repository, build the dashboard and the agent. The agent command
-assumes a sibling `di-agent` checkout and its configured Go toolchain:
+From this repository, build branch-specific dashboard and agent images. The
+agent command assumes a sibling `di-agent` checkout and its configured Go
+toolchain:
 
 ```sh
-docker build -t transport-observability-lab:auto-routing-20261208 .
+docker build -t ghcr.io/chuducanh242002/transport-observability-lab:service-sla-visibility-basemap-20261218 .
 AGENT_BUILD_DIR=$(mktemp -d)
 (cd ../di-agent/semantic-map/go && CGO_ENABLED=0 go build -o "$AGENT_BUILD_DIR/di-agent" ./cmd/agent)
-docker build -f deploy/agent.Dockerfile -t transport-lab-agent:dev "$AGENT_BUILD_DIR"
+docker build -f deploy/agent.Dockerfile -t ghcr.io/chuducanh242002/di-agent:service-sla-visibility-20261218 "$AGENT_BUILD_DIR"
 rm "$AGENT_BUILD_DIR/di-agent"
 rmdir "$AGENT_BUILD_DIR"
+docker login ghcr.io
+docker push ghcr.io/chuducanh242002/transport-observability-lab:service-sla-visibility-basemap-20261218
+docker push ghcr.io/chuducanh242002/di-agent:service-sla-visibility-20261218
 ```
 
-Make both images available to every eligible worker, for example by publishing
-them to a private registry and updating the image references, or importing them
-into each worker's container runtime. The manifests use `IfNotPresent`, so use
-a new tag or refresh each worker's cached image when rebuilding.
+The distributed manifests use these immutable, branch-specific GHCR tags and
+`IfNotPresent`, so publish each new tag before deploying it. The private app
+package requires a Kubernetes pull Secret. Prefer a separate PAT with only
+`read:packages` for this Secret; do not reuse the image-push credential.
+Create the namespace and secret before applying the full manifest:
+
+```sh
+kubectl create namespace transport-distributed-demo
+PULL_CONFIG=$(mktemp -d)
+DOCKER_CONFIG="$PULL_CONFIG" docker login ghcr.io --username YOUR_GITHUB_USERNAME
+kubectl -n transport-distributed-demo create secret generic ghcr-pull \
+  --from-file=.dockerconfigjson="$PULL_CONFIG/config.json" \
+  --type=kubernetes.io/dockerconfigjson
+rm "$PULL_CONFIG/config.json"
+rmdir "$PULL_CONFIG"
+unset PULL_CONFIG
+```
+
+`docker login` prompts for the PAT; do not put it in shell history or a
+command argument. If you use another registry, update the image references in
+`deploy/distributed.yaml` and create the matching pull Secret first.
 
 Create a **private file outside the repository** containing these three
 environment variables, with your own values:
@@ -80,8 +129,7 @@ Secret; never commit them. API calls may incur cost.
 kubectl config current-context
 kubectl get nodes
 kubectl get namespaces
-# Create the namespace only if it does not already exist:
-kubectl create namespace transport-distributed-demo
+# Create the optional Foundry Secret only if you intend to use Foundry:
 kubectl -n transport-distributed-demo create secret generic transport-foundry \
   --from-env-file=/secure/path/foundry.env
 ```
@@ -128,8 +176,8 @@ delete stored history.
 
 1. Select either site's **Fiber backhaul** on the map or using its button,
    then choose **Degrade**. After three fresh degraded samples, the workflow
-   automatically switches if the microwave backhaul is healthy and better on
-   both loss and delay.
+   automatically switches if the microwave backhaul is healthy, better on
+   both loss and delay, and meets the site's modeled service checks.
 2. Three fresh measurements verify the simulated switch. Review the
    measurements and agent evidence, or click **Investigate with Azure Foundry**
    for an advisory explanation.

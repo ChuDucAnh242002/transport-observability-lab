@@ -14,6 +14,12 @@ type Workflow = {
     discovery: { state: string; reason?: string; domains?: Record<string, { error?: string; total?: number; candidates?: { from: string; to: string; status: string }[] }> };
     timeline: { at: number; message: string }[];
 };
+type Service = {
+  id: string; name: string; site: SiteId; from: string; to: string; links: string[];
+  demandMbps: number; minThroughputMbps: number; maxRttMs?: number; maxJitterMs?: number; maxLoss: number;
+  status: 'meets-checks' | 'violation' | 'unknown' | 'at-risk'; reasons: string[]; remediation: string;
+  path: { throughputMbps: number | null; rttMs: number | null; jitterMs: number | null; loss: number | null };
+};
 type LabState = Simulation & {
   grafanaURL: string;
   scenario: string;
@@ -21,6 +27,7 @@ type LabState = Simulation & {
   bridge: { enabled: boolean; state: string; error?: string | null };
   ai: { enabled: boolean; busy: boolean; privateOrigin: string | null };
   events: { at: number; message: string; site?: SiteId; baseline?: Measurement; observed?: Measurement }[];
+  services: Service[];
   sites: Record<SiteId, SiteSimulation & { workflow: Workflow; recommendation: { eligible: boolean; reason: string; to?: 'A' | 'B' } }>;
 };
 type Distributed = { topology: Topology; scenario: Scenario; observations: Observations };
@@ -52,29 +59,40 @@ const linkName = (link: Link) => `${link.site === 'site-1' ? 'Site 1' : 'Site 2'
     : link.role === 'logical interconnect' ? 'Site interconnect' : link.medium === 'fiber' ? 'Fiber backhaul' : 'Microwave backhaul'}`;
 
 function MapView({ data, lab, selected, select }: { data: Distributed; lab: LabState | null; selected: string | null; select: (id: string) => void }) {
+  const [tileSource, setTileSource] = useState<'osm' | 'opentopomap'>('osm');
   const colors = { healthy: '#087b6a', degraded: '#c34b00', unknown: '#66717d' };
-  return <MapContainer center={[60.195, 24.72]} zoom={10} className="geographic-map" scrollWheelZoom aria-label="Fictional transport network map">
-    <TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" maxZoom={19}
-      attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' />
-    {data.topology.links.map((link) => {
-      const from = data.topology.locations[link.from], to = data.topology.locations[link.to];
-      if (!from || !to) return null;
-      const bend = link.medium === 'fiber' ? 0.012 : link.medium === 'microwave' ? -0.012 : 0;
-      const points: LatLngExpression[] = [from, [(from[0] + to[0]) / 2 + bend, (from[1] + to[1]) / 2], to];
-      const status = linkStatus(link, data.scenario, data.observations, lab);
-      const active = activeLink(link, lab);
-      return <Polyline key={link.id} positions={points} pathOptions={{ color: colors[status], weight: active ? 9 : selected === link.id ? 7 : 4, dashArray: status === 'unknown' ? '8 6' : undefined }}
-        eventHandlers={{ click: () => select(link.id) }}>
-        <Tooltip sticky>{linkName(link)}: {status}{active ? ' · ACTIVE' : ''}</Tooltip>
-      </Polyline>;
-    })}
-    {data.topology.nodes.map((node) => {
-      const position = data.topology.locations[node];
-      return position && <CircleMarker key={node} center={position} radius={8} pathOptions={{ color: '#12314d', fillColor: '#fff', fillOpacity: 1 }}>
-        <Tooltip>{node}</Tooltip><Popup><strong>{node}</strong><br />Fictional location</Popup>
-      </CircleMarker>;
-    })}
-  </MapContainer>;
+  const tileUrl = tileSource === 'osm'
+    ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+    : 'https://a.tile.opentopomap.org/{z}/{x}/{y}.png';
+  const attribution = tileSource === 'osm'
+    ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | &copy; <a href="https://opentopomap.org/about">OpenTopoMap</a> (CC-BY-SA)';
+  return <>
+    <MapContainer center={[60.195, 24.72]} zoom={10} className="geographic-map" scrollWheelZoom aria-label="Fictional transport network map">
+      <TileLayer key={tileSource} url={tileUrl} maxZoom={19} maxNativeZoom={tileSource === 'osm' ? 19 : 17}
+        attribution={attribution}
+        eventHandlers={tileSource === 'osm' ? { tileerror: () => setTileSource('opentopomap') } : undefined} />
+      {data.topology.links.map((link) => {
+        const from = data.topology.locations[link.from], to = data.topology.locations[link.to];
+        if (!from || !to) return null;
+        const bend = link.medium === 'fiber' ? 0.012 : link.medium === 'microwave' ? -0.012 : 0;
+        const points: LatLngExpression[] = [from, [(from[0] + to[0]) / 2 + bend, (from[1] + to[1]) / 2], to];
+        const status = linkStatus(link, data.scenario, data.observations, lab);
+        const active = activeLink(link, lab);
+        return <Polyline key={link.id} positions={points} pathOptions={{ color: colors[status], weight: active ? 9 : selected === link.id ? 7 : 4, dashArray: status === 'unknown' ? '8 6' : undefined }}
+          eventHandlers={{ click: () => select(link.id) }}>
+          <Tooltip sticky>{linkName(link)}: {status}{active ? ' · ACTIVE' : ''}</Tooltip>
+        </Polyline>;
+      })}
+      {data.topology.nodes.map((node) => {
+        const position = data.topology.locations[node];
+        return position && <CircleMarker key={node} center={position} radius={8} pathOptions={{ color: '#12314d', fillColor: '#fff', fillOpacity: 1 }}>
+          <Tooltip>{node}</Tooltip><Popup><strong>{node}</strong><br />Fictional location</Popup>
+        </CircleMarker>;
+      })}
+    </MapContainer>
+    {tileSource === 'opentopomap' && <p className="muted" role="status">OpenStreetMap tiles could not be loaded; showing OpenTopoMap instead.</p>}
+  </>;
 }
 
 function CandidateList({ candidates }: { candidates: Candidate[] }) {
@@ -84,6 +102,29 @@ function CandidateList({ candidates }: { candidates: Candidate[] }) {
     Status: {candidate.Status} · Paired observations: {candidate.NObservations} · Association score: {candidate.MIScore.toFixed(2)} · p-value: {candidate.PValue.toPrecision(2)}
     {candidate.Reason && <> · {candidate.Reason}</>}
   </li>)}</ul>;
+}
+
+function ServicePanel({ lab }: { lab: LabState | null }) {
+  return <section className="panel" aria-live="polite">
+    <p className="eyebrow">FICTIONAL SERVICE POLICIES</p><h2>Service and SLA visibility</h2>
+    <p className="muted">Checks cover modeled backhaul and fronthaul availability/power, not an end-to-end SLA guarantee. The interconnect and fronthaul packet performance are unmeasured. This is not network slicing.</p>
+    {!lab ? <p>Waiting for simulation state.</p> : <div className="service-grid">{lab.services.map((service) =>
+      <article className="service" key={service.id}>
+        <div className="section-head"><h3>{service.name}</h3><strong className={`service-status ${service.status}`}>
+          {service.status === 'meets-checks' ? 'Modeled checks pass' : service.status.replace('-', ' ')}
+        </strong></div>
+        <p>{service.from} → {service.to}</p>
+        <p className="muted">Traversed links: {service.links.join(' → ')}</p>
+        <p>Uplink demand: {service.demandMbps} Mbit/s · estimated backhaul delivered: {service.path.throughputMbps === null ? 'unknown' : `${service.path.throughputMbps.toFixed(2)} Mbit/s`}</p>
+        <p>Backhaul: RTT {service.path.rttMs === null ? 'unknown' : `${service.path.rttMs.toFixed(2)} ms`} · estimated jitter {service.path.jitterMs === null ? 'unknown' : `${service.path.jitterMs.toFixed(2)} ms`} · loss {service.path.loss === null ? 'unknown' : `${(service.path.loss * 100).toFixed(2)}%`}</p>
+        <p className="muted">Policy: throughput ≥ {service.minThroughputMbps} Mbit/s · loss ≤ {(service.maxLoss * 100).toFixed(1)}%
+          {service.maxRttMs !== undefined && <> · RTT ≤ {service.maxRttMs} ms</>}
+          {service.maxJitterMs !== undefined && <> · estimated jitter ≤ {service.maxJitterMs} ms</>}</p>
+        <p>{service.reasons.length ? service.reasons.join(' ') : 'No modeled check is violated.'}</p>
+        <p className="muted">Possible action: {service.remediation}</p>
+      </article>)}</div>}
+    <p className="muted">Demand is fixed; estimated delivered throughput uses assumed fiber capacity or simulated microwave capacity, background utilization and loss. Jitter is a synthetic RTT-derived proxy, not a measured packet variation. No contention between services is modeled. Service-only violations do not trigger automatic switching.</p>
+  </section>;
 }
 
 function WorkflowPanel({ lab, siteId }: { lab: LabState | null; siteId: SiteId }) {
@@ -146,7 +187,7 @@ function WorkflowPanel({ lab, siteId }: { lab: LabState | null; siteId: SiteId }
       {workflow.status === 'verifying' && <p>Automatically switched to {workflow.proposal && routeName(workflow.proposal.to)} · verifying: {site?.trial?.samples.length ?? 0}/3 samples</p>}
       {workflow.timeline.length > 0 && <><h3>Workflow timeline</h3><ol>{workflow.timeline.map((event, index) =>
         <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleTimeString()} — {readable(event.message)}</li>)}</ol></>}
-      <p className="muted">The active backhaul is monitored in either direction. A healthy alternative is selected automatically; failed verification rolls back. Recovery alone does not switch routes.</p>
+      <p className="muted">The active backhaul is monitored in either direction. An alternative must also pass modeled service checks; failed verification rolls back. Recovery alone does not switch routes.</p>
     </>}
   </section>;
 }
@@ -283,6 +324,7 @@ function App() {
         <button className="secondary" disabled={!lab || anyTrial || busy} onClick={() => void action('/api/reset')}>Reset simulation</button>
         <span className="muted" aria-live="polite">{lab ? lab.paused ? 'Telemetry paused' : lab.fresh ? 'Telemetry fresh' : 'Telemetry stale — actions blocked' : 'Waiting for telemetry'}</span>
       </section>
+      <ServicePanel lab={lab} />
       <section className="panel"><p className="eyebrow">SHARED SIMULATION</p><h2>Geographic transport topology</h2>
         <p className="muted">Fictional locations near Helsinki, not actual sites. Lines are schematic, not real routes or distance models.</p>
         <p className="muted map-note">Select a line or button to inspect it and simulate a fault. Thick lines are the active backhauls at each site. Green = healthy, orange = degraded or unavailable; dashed gray = unknown or unmeasured.</p>

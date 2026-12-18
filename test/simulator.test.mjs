@@ -189,3 +189,59 @@ test('a degraded active microwave path can be switched back to healthy fiber', (
   assert.equal(lab.snapshot().route, 'A');
   assert.match(lab.snapshot().events[0].message, /Kept simulated route A/);
 });
+
+test('service inventory follows each site route and distinguishes fronthaul impact', () => {
+  const { lab, tick, advance } = fixture();
+  let [interactive, uplink] = lab.snapshot().services;
+  assert.equal(interactive.status, 'meets-checks');
+  assert.equal(uplink.status, 'meets-checks');
+  assert.deepEqual(interactive.links, ['optical-fronthaul', 'site-interconnect', 'fiber-backhaul']);
+  assert.deepEqual(uplink.links, ['site-2-optical-fronthaul', 'site-2-interconnect', 'site-2-fiber-backhaul']);
+  lab.setLinkCondition('fiber-backhaul', 'degraded');
+  interactive = lab.snapshot().services[0];
+  assert.equal(interactive.status, 'violation');
+  assert.match(interactive.reasons.join(' '), /RTT/);
+  assert.match(interactive.remediation, /standby backhaul meets/);
+  tick(); tick(); tick(); tick(); tick();
+  assert.equal(lab.snapshot().services[0].links[2], 'microwave-backhaul');
+  lab.setLinkCondition('optical-fronthaul', 'degraded');
+  interactive = lab.snapshot().services[0];
+  assert.equal(interactive.status, 'at-risk');
+  assert.match(interactive.reasons.join(' '), /uncertain/);
+  assert.match(interactive.remediation, /cannot repair/);
+  lab.setLinkCondition('optical-fronthaul', 'unavailable');
+  assert.equal(lab.snapshot().services[0].status, 'violation');
+  assert.equal(lab.snapshot().services[1].status, 'meets-checks');
+  lab.setPaused(true);
+  assert.equal(lab.snapshot().services[0].status, 'unknown');
+  assert.equal(lab.snapshot().services[0].path.throughputMbps, null);
+  lab.setPaused(false);
+  advance(6001);
+  assert.equal(lab.snapshot().services[1].status, 'unknown');
+});
+
+test('service policies block otherwise healthy backup routes and verification rolls back on service failure', () => {
+  const { lab, tick } = fixture();
+  lab.setLinkCondition('fiber-backhaul', 'degraded');
+  lab.measurements.B.delayMs = 31;
+  assert.equal(lab.measurements.B.loss < 0.02, true);
+  assert.match(lab.recommendation().reason, /modeled checks for Interactive service.*RTT/);
+  lab.sample(lab.clock());
+  lab.apply();
+  lab.faults['optical-fronthaul'] = 'unavailable';
+  tick(); tick(); tick();
+  assert.equal(lab.route, 'A');
+  assert.match(lab.events[0].message, /service checks failed/);
+});
+
+test('uplink capacity estimate can reject a healthy backup and uses strict policy boundaries', () => {
+  const { lab } = fixture();
+  lab.setLinkCondition('site-2-fiber-backhaul', 'degraded');
+  const backup = lab.site2.measurements.B;
+  backup.utilization = 0.3;
+  backup.loss = 0;
+  lab.domainSample.links['site-2-microwave-backhaul'].capacity_mbps = 50 / 0.7;
+  assert.equal(lab.recommendation(lab.clock(), 'site-2').eligible, true);
+  lab.domainSample.links['site-2-microwave-backhaul'].capacity_mbps = 70;
+  assert.match(lab.recommendation(lab.clock(), 'site-2').reason, /throughput/);
+});

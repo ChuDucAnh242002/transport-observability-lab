@@ -12,7 +12,10 @@ test('HTTP API exposes simulation and blocks cross-origin or invalid control req
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
   const get = await fetch(`${base}/api/state`);
-  assert.equal((await get.json()).route, 'A');
+  const initial = await get.json();
+  assert.equal(initial.route, 'A');
+  assert.equal(initial.services.length, 2);
+  assert.equal(initial.services[0].links[2], 'fiber-backhaul');
   const post = (path, body, origin) => fetch(`${base}${path}`, {
     method: 'POST', headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) },
     body: JSON.stringify(body),
@@ -21,7 +24,9 @@ test('HTTP API exposes simulation and blocks cross-origin or invalid control req
   assert.equal((await post('/api/scenario', { scenario: 'invalid' })).status, 400);
   assert.equal((await post('/api/scenario', { scenario: 'degraded' })).status, 200);
   assert.equal((await post('/api/apply', {})).status, 200);
-  assert.equal((await (await fetch(`${base}/api/state`)).json()).route, 'B');
+  const switched = await (await fetch(`${base}/api/state`)).json();
+  assert.equal(switched.route, 'B');
+  assert.equal(switched.services[0].links[2], 'microwave-backhaul');
   assert.equal((await fetch(`${base}/api/insights`)).status, 503);
   assert.equal((await fetch(`${base}/api/domains`)).status, 503);
   assert.equal((await fetch(`${base}/`)).status, 200);
@@ -159,7 +164,7 @@ test('built frontend assets are served with narrow tile access and missing asset
   const base = `http://127.0.0.1:${server.address().port}`;
   const response = await fetch(`${base}/`);
   const csp = response.headers.get('content-security-policy');
-  assert.match(csp, /img-src 'self' https:\/\/tile\.openstreetmap\.org/);
+  assert.match(csp, /img-src 'self' https:\/\/tile\.openstreetmap\.org https:\/\/a\.tile\.opentopomap\.org/);
   assert.match(csp, /script-src 'self'/);
   const html = await response.text();
   const paths = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);

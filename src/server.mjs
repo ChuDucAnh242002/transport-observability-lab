@@ -78,7 +78,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
     });
   }
   const server = http.createServer(async (req, res) => {
-    res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; img-src 'self' https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; img-src 'self' https://tile.openstreetmap.org https://a.tile.opentopomap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     res.setHeader('x-content-type-options', 'nosniff');
     try {
       const url = new URL(req.url, 'http://localhost');

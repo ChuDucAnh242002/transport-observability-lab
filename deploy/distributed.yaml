@@ -44,9 +44,10 @@ items:
         metadata: {labels: {app: domain-optical, domain: optical}}
         spec: &domain-pod
           automountServiceAccountToken: false
+          imagePullSecrets: [{name: ghcr-pull}]
           containers:
             - name: telemetry
-              image: transport-observability-lab:auto-routing-20261208
+              image: ghcr.io/chuducanh242002/transport-observability-lab:service-sla-visibility-basemap-20261218
               imagePullPolicy: IfNotPresent
               command: ["node", "src/distributed-service.mjs"]
               env:
@@ -66,7 +67,7 @@ items:
                 capabilities: {drop: ["ALL"]}
                 seccompProfile: {type: RuntimeDefault}
             - name: di-agent
-              image: transport-lab-agent:dev
+              image: ghcr.io/chuducanh242002/di-agent:service-sla-visibility-20261218
               imagePullPolicy: IfNotPresent
               args: ["-config", "/etc/di-agent/agent.yaml"]
               readinessProbe:
@@ -139,9 +140,10 @@ items:
         metadata: {labels: {app: transport-dashboard}}
         spec:
           automountServiceAccountToken: false
+          imagePullSecrets: [{name: ghcr-pull}]
           containers:
             - name: dashboard
-              image: transport-observability-lab:auto-routing-20261208
+              image: ghcr.io/chuducanh242002/transport-observability-lab:service-sla-visibility-basemap-20261218
               imagePullPolicy: IfNotPresent
               env:
                 - {name: LAB_BIND, value: cluster}

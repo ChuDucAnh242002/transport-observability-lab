@@ -1,5 +1,6 @@
 import { linkObservations, observation, SCENARIOS, topology } from './distributed.mjs';
 import { RouteWorkflow } from './workflow.mjs';
+import { serviceAssessments } from './services.mjs';
 
 const FRESH_MS = 6000;
 const VERIFY_SAMPLES = 3;
@@ -177,6 +178,8 @@ export class TransportLab {
     if (alternative.loss >= active.loss || alternative.delayMs >= active.delayMs) {
       return { eligible: false, reason: `Path ${to} does not improve both loss and delay.` };
     }
+    const unsuitable = serviceAssessments(this, now, fresh, siteId, to).find((service) => service.status !== 'meets-checks');
+    if (unsuitable) return { eligible: false, reason: `Path ${to} does not meet modeled checks for ${unsuitable.name}: ${unsuitable.reasons.join(' ')}` };
     return { eligible: true, reason: `Path ${from} is degraded; path ${to} has lower simulated loss and delay.`, from, to };
   }
 
@@ -208,18 +211,20 @@ export class TransportLab {
       return;
     }
     if (current.at <= trial.startedAt || trial.samples.some((s) => s.at === current.at)) return;
-    trial.samples.push({ at: current.at, loss: current.loss, delayMs: current.delayMs, degraded: degraded(current) });
+    const serviceChecks = serviceAssessments(this, now, fresh, siteId, trial.to);
+    trial.samples.push({ at: current.at, loss: current.loss, delayMs: current.delayMs, degraded: degraded(current),
+      servicesMeetChecks: serviceChecks.every((service) => service.status === 'meets-checks') });
     if (trial.samples.length < VERIFY_SAMPLES) return;
     const mean = (key) => trial.samples.reduce((sum, s) => sum + s[key], 0) / trial.samples.length;
     const observed = { loss: rounded(mean('loss')), delayMs: rounded(mean('delayMs')) };
-    const kept = trial.samples.every((sample) => !sample.degraded) &&
+    const kept = trial.samples.every((sample) => !sample.degraded && sample.servicesMeetChecks) &&
       observed.loss < trial.baseline.loss && observed.delayMs < trial.baseline.delayMs;
     if (!kept) {
       site.route = trial.from;
       this.revision++;
     }
     site.trial = null;
-    site.lastOutcome = kept ? `Kept simulated route ${trial.to}: loss and delay improved` : 'Rolled back: path degraded or loss or delay did not improve';
+    site.lastOutcome = kept ? `Kept simulated route ${trial.to}: loss and delay improved and modeled service checks passed` : 'Rolled back: path or modeled service checks failed, or loss or delay did not improve';
     this.record(site.lastOutcome, {
       site: siteId, baseline: trial.baseline, observed, samples: trial.samples.length,
     });
@@ -237,7 +242,7 @@ export class TransportLab {
       scenario: this.scenario, faults: { ...this.faults }, revision: this.revision, route: this.route, paused: this.paused,
       measurements: this.measurements, fresh: !!(fresh(this.measurements?.A, now) && fresh(this.measurements?.B, now)),
       recommendation: this.recommendation(now), trial: this.trial, events: this.events, domainSample: this.domainSample,
-      workflow: sites['site-1'].workflow, sites,
+      workflow: sites['site-1'].workflow, sites, services: serviceAssessments(this, now, fresh),
     };
   }
 }
