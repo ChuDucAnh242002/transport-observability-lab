@@ -124,7 +124,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         } catch (error) {
           json(res, 502, { error: `Domain service unavailable: ${error.message}` });
         }
-      } else if (req.method === 'POST' && ['/api/link-condition', '/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss', '/api/workflow/ai-investigate'].includes(url.pathname)) {
+      } else if (req.method === 'POST' && ['/api/link-condition', '/api/timing-condition', '/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss', '/api/workflow/ai-investigate'].includes(url.pathname)) {
         const origin = req.headers.origin;
         if ((origin && origin !== (publicOrigin ?? `http://${req.headers.host}`) && origin !== privateOrigin) || req.headers['sec-fetch-site'] === 'cross-site') {
           return json(res, 403, { error: 'Cross-origin requests are not allowed' });
@@ -161,6 +161,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         }
         if (url.pathname === '/api/scenario') lab.setScenario(input.scenario);
         if (url.pathname === '/api/link-condition') lab.setLinkCondition(input.id, input.condition);
+        if (url.pathname === '/api/timing-condition') lab.setTimingCondition(input.site, input.source, input.condition);
         if (url.pathname === '/api/pause') lab.setPaused(input.paused);
         if (url.pathname === '/api/apply') lab.apply(input.site ?? 'site-1');
         if (url.pathname === '/api/reset') lab.reset();

@@ -32,6 +32,13 @@ button:focus-visible, select:focus-visible { outline: 3px solid #fff; outline-of
 .service-status { font-size: .8rem; color: #9deee0; text-align: right; }
 .service-status.violation, .service-status.at-risk { color: #ffbf8f; }
 .service-status.unknown { color: #b6c8dc; }
+.timing-sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin: 14px 0; }
+.timing-source { border-top: 1px solid #435671; padding-top: 12px; overflow-wrap: anywhere; }
+.timing-source h4 { margin: 0 0 8px; }
+.timing-source .workflow-actions { gap: 6px; }
+.timing-source .workflow-actions button { padding: 8px 10px; }
+.timing-comparison { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.timing-anomaly { border-left: 3px solid #ffbf8f; padding-left: 12px; }
 .grid button { margin: 4px 0 14px; }
 .muted { font-size: .88rem; line-height: 1.5; }
 pre { background: #0c1726; padding: 12px; border-radius: 8px; overflow: auto; max-height: 280px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .77rem; }

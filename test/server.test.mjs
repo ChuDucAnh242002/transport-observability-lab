@@ -53,6 +53,26 @@ test('link condition API validates input, enforces origin, and exposes independe
   assert.equal(state.route, 'A');
 });
 
+test('timing condition API validates source controls and exposes uncertain disagreement', async (t) => {
+  const server = createLabServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = (body, origin) => fetch(`${base}/api/timing-condition`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) },
+    body: JSON.stringify(body),
+  });
+  assert.equal((await post({ site: 'site-1', source: 'gnss', condition: 'degraded' }, 'http://example.com')).status, 403);
+  assert.equal((await post({ site: 'unknown', source: 'gnss', condition: 'degraded' })).status, 400);
+  assert.equal((await post({ site: 'site-1', source: 'gnss', condition: 'spoofed' })).status, 400);
+  const response = await post({ site: 'site-1', source: 'comparison', condition: 'disagreement' });
+  assert.equal(response.status, 200);
+  const state = await response.json();
+  assert.equal(state.synchronization['site-1'].anomaly.status, 'uncertain');
+  assert.equal(state.services[0].status, 'at-risk');
+});
+
 test('domain proxy forwards observations and reports upstream failures', async (t) => {
   const upstream = http.createServer((req, res) => {
     if (req.url === '/domains') {
