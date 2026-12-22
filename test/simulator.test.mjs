@@ -245,3 +245,60 @@ test('uplink capacity estimate can reject a healthy backup and uses strict polic
   lab.domainSample.links['site-2-microwave-backhaul'].capacity_mbps = 70;
   assert.match(lab.recommendation(lab.clock(), 'site-2').reason, /throughput/);
 });
+
+test('timing references expose their dependencies and source disagreement remains uncertain', () => {
+  const { lab, tick } = fixture();
+  let state = lab.snapshot();
+  assert.equal(state.synchronization['site-1'].clockState, 'locked');
+  assert.match(state.synchronization['site-1'].sources.ptp.dependency, /fiber-backhaul/);
+  assert.equal(state.services[0].timing.activeSource, 'gnss');
+  assert.equal(state.services[0].status, 'meets-checks');
+
+  const routeBefore = state.route;
+  const availabilityBefore = [state.measurements.A.available, state.measurements.B.available];
+  lab.setTimingCondition('site-1', 'comparison', 'disagreement');
+  tick();
+  state = lab.snapshot();
+  assert.equal(state.route, routeBefore);
+  assert.deepEqual([state.measurements.A.available, state.measurements.B.available], availabilityBefore);
+  assert.equal(state.synchronization['site-1'].anomaly.status, 'uncertain');
+  assert.match(state.synchronization['site-1'].anomaly.reason, /cause is undetermined/);
+  assert.equal(state.services[0].status, 'at-risk');
+  assert.match(state.services[0].reasons.join(' '), /cause is uncertain/);
+});
+
+test('GNSS loss switches to PTP only after fresh checks and successful verification', () => {
+  const { lab, tick } = fixture();
+  lab.setTimingCondition('site-1', 'gnss', 'unavailable');
+  tick(); tick(); tick();
+  let timing = lab.snapshot().synchronization['site-1'];
+  assert.equal(timing.clockState, 'switching');
+  assert.equal(timing.selectedSource, 'gnss');
+  assert.equal(timing.activeSource, 'ptp');
+  assert.equal(timing.workflow.samples, 0);
+  assert.match(lab.snapshot().services[0].remediation, /verification/);
+  assert.throws(() => lab.setTimingCondition('site-1', 'ptp', 'unavailable'), /verification/);
+
+  tick(); tick(); tick();
+  timing = lab.snapshot().synchronization['site-1'];
+  assert.equal(timing.clockState, 'locked');
+  assert.equal(timing.selectedSource, 'ptp');
+  assert.equal(timing.workflow.status, 'monitoring');
+  assert.match(timing.lastOutcome, /Verified and locked to PTP/);
+  assert.equal(lab.snapshot().services[0].status, 'meets-checks');
+});
+
+test('loss of both references enters holdover and timing uncertainty grows', () => {
+  const { lab, tick } = fixture();
+  lab.setTimingCondition('site-1', 'gnss', 'unavailable');
+  lab.setTimingCondition('site-1', 'ptp', 'unavailable');
+  tick();
+  const initial = lab.snapshot().synchronization['site-1'];
+  assert.equal(initial.clockState, 'holdover');
+  assert.equal(lab.snapshot().services[0].status, 'at-risk');
+  tick(2000);
+  const later = lab.snapshot().synchronization['site-1'];
+  assert.ok(later.holdoverSeconds > initial.holdoverSeconds);
+  assert.ok(later.estimatedErrorNs > initial.estimatedErrorNs);
+  assert.ok(later.uncertaintyNs > initial.uncertaintyNs);
+});

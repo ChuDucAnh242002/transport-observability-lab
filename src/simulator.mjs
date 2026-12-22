@@ -1,6 +1,7 @@
 import { linkObservations, observation, SCENARIOS, topology } from './distributed.mjs';
 import { RouteWorkflow } from './workflow.mjs';
 import { serviceAssessments } from './services.mjs';
+import { SynchronizationAssurance } from './synchronization.mjs';
 
 const FRESH_MS = 6000;
 const VERIFY_SAMPLES = 3;
@@ -24,6 +25,7 @@ export class TransportLab {
     this.trial = null;
     this.events = [];
     this.workflow = new RouteWorkflow(clock, fresh, degraded);
+    this.synchronization = new SynchronizationAssurance();
     this.siteRevision = 0;
     this.lastOutcome = null;
     this.site2 = { route: 'A', measurements: null, trial: null, siteRevision: 0, lastOutcome: null,
@@ -76,6 +78,16 @@ export class TransportLab {
     this.tick();
   }
 
+  setTimingCondition(siteId, source, condition) {
+    const site = this.site(siteId);
+    if (site.trial) throw new Error('Finish the active route trial before changing a timing condition');
+    if (this.paused) throw new Error('Resume telemetry before changing a timing condition');
+    this.synchronization.setCondition(siteId, source, condition);
+    this.revision++;
+    this.record(`Simulated ${source} timing condition at ${siteId} set to ${condition}`, { site: siteId });
+    this.tick();
+  }
+
   setPaused(paused) {
     if (typeof paused !== 'boolean') throw new Error('paused must be a boolean');
     this.paused = paused;
@@ -95,6 +107,7 @@ export class TransportLab {
     this.events = [];
     this.workflow.reset();
     this.site2.workflow.reset();
+    this.synchronization.reset();
     this.siteRevision++;
     this.site2.siteRevision++;
     this.tick();
@@ -111,6 +124,7 @@ export class TransportLab {
     this.verify(now, 'site-1');
     this.verify(now, 'site-2');
     if (!this.paused && (this.route !== previousRoutes[0] || this.site2.route !== previousRoutes[1])) this.sample(now);
+    this.synchronization.observe(this, now, !this.paused);
     this.workflow.observe(this, now, !this.paused);
     this.site2.workflow.observe(this, now, !this.paused);
     return this.snapshot(now);
@@ -231,6 +245,7 @@ export class TransportLab {
   }
 
   snapshot(now = this.clock()) {
+    const synchronization = this.synchronization.snapshot(this, now);
     const siteSnapshot = (id) => {
       const site = this.site(id);
       return { route: site.route, measurements: site.measurements, trial: site.trial,
@@ -242,7 +257,8 @@ export class TransportLab {
       scenario: this.scenario, faults: { ...this.faults }, revision: this.revision, route: this.route, paused: this.paused,
       measurements: this.measurements, fresh: !!(fresh(this.measurements?.A, now) && fresh(this.measurements?.B, now)),
       recommendation: this.recommendation(now), trial: this.trial, events: this.events, domainSample: this.domainSample,
-      workflow: sites['site-1'].workflow, sites, services: serviceAssessments(this, now, fresh),
+      workflow: sites['site-1'].workflow, sites, synchronization,
+      services: serviceAssessments(this, now, fresh, null, null, synchronization),
     };
   }
 }

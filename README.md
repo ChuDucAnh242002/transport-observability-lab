@@ -46,6 +46,26 @@ backhaul. Paused, stale or missing inputs produce unknown checks. Because
 fronthaul packet performance and the interconnect are unmeasured, a pass
 means only that the modeled checks pass, not that an end-to-end SLA is met.
 
+## Synchronization assurance
+
+Each site has a synthetic local GNSS reference and a network PTP reference.
+PTP depends on that site's active backhaul, so an unavailable or degraded path
+also affects the PTP estimate. The dashboard shows source availability,
+dependency, estimated offset and uncertainty, clock lock/holdover state, and
+the timing-sensitive interactive service's 1,000 ns budget, checked as
+estimated absolute error plus uncertainty. The values
+are deterministic simulation inputs, not GNSS receiver or PTP measurements.
+Holdover error and uncertainty grow at modeled rates of 50 ns/s and 25 ns/s.
+
+Automatic source switching starts after three consecutive fresh samples show
+the selected reference outside its quality budget. The alternate must pass
+three additional fresh verification samples before it is selected. If both
+references are available but differ by more than 1,000 ns, the simulator
+reports an **uncertain source-disagreement anomaly** and raises the service to
+at-risk. It does not infer spoofing, decide which source is faulty, or switch
+based on that disagreement alone. These controls do not implement a complete
+PTP protocol, clock servo, GNSS receiver, or real timing protection workflow.
+
 ## Architecture
 
 ```mermaid
@@ -184,6 +204,17 @@ delete stored history.
 3. Restoring fiber alone does not switch back. Degrading the active microwave
    can trigger a switch to healthy fiber. To demonstrate rollback at Site 1,
    reset and start the advanced rollback demonstration.
+
+   In **Timing references and clock state**, choose a site's **Degrade** or
+   **Make unavailable** control for GNSS. The interactive service becomes at-risk
+   while the workflow collects three samples and verifies PTP; the backhaul can
+   remain healthy throughout. Restore GNSS to leave PTP selected, or reset the
+   simulation. Use **Simulate disagreement** to see an uncertain timing anomaly
+   and service risk while transport links remain healthy; **Restore agreement**
+   clears the injected anomaly. Making both references unavailable demonstrates
+   holdover and its growing estimated error and uncertainty. Timing controls are
+   disabled while telemetry is paused, a route trial is active, or source
+   verification is in progress.
 
 Select any measured link and choose **Degrade**, **Make unavailable**, or
 **Restore**. Multiple link faults can coexist. Logical interconnects have no

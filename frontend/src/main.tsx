@@ -17,8 +17,21 @@ type Workflow = {
 type Service = {
   id: string; name: string; site: SiteId; from: string; to: string; links: string[];
   demandMbps: number; minThroughputMbps: number; maxRttMs?: number; maxJitterMs?: number; maxLoss: number;
+  timingSensitive?: boolean; maxTimeErrorNs?: number;
   status: 'meets-checks' | 'violation' | 'unknown' | 'at-risk'; reasons: string[]; remediation: string;
   path: { throughputMbps: number | null; rttMs: number | null; jitterMs: number | null; loss: number | null };
+  timing?: { activeSource: 'gnss' | 'ptp'; clockState: string; estimatedErrorNs: number; uncertaintyNs: number; disagreementNs: number | null; anomaly: { reason: string } | null };
+};
+type TimingCondition = 'healthy' | 'degraded' | 'unavailable';
+type TimingSource = { available: boolean; quality: string; offsetNs: number | null; uncertaintyNs: number | null; dependency: string; dependencyState: string };
+type SynchronizationSite = {
+  fresh: boolean; conditions: { gnss: TimingCondition; ptp: TimingCondition; comparison: 'normal' | 'disagreement' };
+  sources: { gnss: TimingSource; ptp: TimingSource } | null; selectedSource: 'gnss' | 'ptp'; activeSource: 'gnss' | 'ptp';
+  clockState: string; estimatedErrorNs: number; uncertaintyNs: number; holdoverSeconds: number;
+  timingBudgetNs: number;
+  disagreementNs: number | null; anomaly: { reason: string } | null;
+  workflow: { status: string; reason: string; samples: number; requiredSamples: number };
+  lastOutcome: string | null; timeline: { at: number; message: string }[];
 };
 type LabState = Simulation & {
   grafanaURL: string;
@@ -28,6 +41,7 @@ type LabState = Simulation & {
   ai: { enabled: boolean; busy: boolean; privateOrigin: string | null };
   events: { at: number; message: string; site?: SiteId; baseline?: Measurement; observed?: Measurement }[];
   services: Service[];
+  synchronization: Record<SiteId, SynchronizationSite>;
   sites: Record<SiteId, SiteSimulation & { workflow: Workflow; recommendation: { eligible: boolean; reason: string; to?: 'A' | 'B' } }>;
 };
 type Distributed = { topology: Topology; scenario: Scenario; observations: Observations };
@@ -107,7 +121,7 @@ function CandidateList({ candidates }: { candidates: Candidate[] }) {
 function ServicePanel({ lab }: { lab: LabState | null }) {
   return <section className="panel" aria-live="polite">
     <p className="eyebrow">FICTIONAL SERVICE POLICIES</p><h2>Service and SLA visibility</h2>
-    <p className="muted">Checks cover modeled backhaul and fronthaul availability/power, not an end-to-end SLA guarantee. The interconnect and fronthaul packet performance are unmeasured. This is not network slicing.</p>
+    <p className="muted">Checks cover modeled backhaul, fronthaul availability/power, and the interactive service's estimated timing budget—not an end-to-end SLA guarantee. The interconnect and fronthaul packet performance are unmeasured. This is not network slicing.</p>
     {!lab ? <p>Waiting for simulation state.</p> : <div className="service-grid">{lab.services.map((service) =>
       <article className="service" key={service.id}>
         <div className="section-head"><h3>{service.name}</h3><strong className={`service-status ${service.status}`}>
@@ -120,10 +134,60 @@ function ServicePanel({ lab }: { lab: LabState | null }) {
         <p className="muted">Policy: throughput ≥ {service.minThroughputMbps} Mbit/s · loss ≤ {(service.maxLoss * 100).toFixed(1)}%
           {service.maxRttMs !== undefined && <> · RTT ≤ {service.maxRttMs} ms</>}
           {service.maxJitterMs !== undefined && <> · estimated jitter ≤ {service.maxJitterMs} ms</>}</p>
+        {service.timing && <p>Timing: {service.timing.clockState} on {service.timing.activeSource.toUpperCase()} · estimated error {Math.round(service.timing.estimatedErrorNs)} ns ± {Math.round(service.timing.uncertaintyNs)} ns · budget (error + uncertainty) ≤ {service.maxTimeErrorNs} ns</p>}
         <p>{service.reasons.length ? service.reasons.join(' ') : 'No modeled check is violated.'}</p>
         <p className="muted">Possible action: {service.remediation}</p>
       </article>)}</div>}
-    <p className="muted">Demand is fixed; estimated delivered throughput uses assumed fiber capacity or simulated microwave capacity, background utilization and loss. Jitter is a synthetic RTT-derived proxy, not a measured packet variation. No contention between services is modeled. Service-only violations do not trigger automatic switching.</p>
+    <p className="muted">Demand is fixed; estimated delivered throughput uses assumed fiber capacity or simulated microwave capacity, background utilization and loss. Jitter is a synthetic RTT-derived proxy, not a measured packet variation. Timing values are synthetic estimates, not measurements from a GNSS receiver or PTP network. No contention between services is modeled. Service-only violations do not trigger automatic switching.</p>
+  </section>;
+}
+
+function SynchronizationPanel({ lab, busy, anyTrial, action }: {
+  lab: LabState | null; busy: boolean; anyTrial: boolean; action: (path: string, value?: object) => Promise<void>;
+}) {
+  return <section className="panel" aria-live="polite">
+    <p className="eyebrow">SYNCHRONIZATION ASSURANCE</p><h2>Timing references and clock state</h2>
+    <p className="muted">Synthetic local GNSS and network PTP references. PTP depends on each site's active backhaul; offsets, uncertainty, lock and holdover are simulated, not measurements of hardware or a complete PTP implementation.</p>
+    {!lab ? <p>Waiting for simulation state.</p> : <div className="service-grid">{(['site-1', 'site-2'] as const).map((siteId) => {
+      const timing = lab.synchronization[siteId];
+      const controlsDisabled = busy || lab.paused || anyTrial || timing.workflow.status === 'verifying';
+      const clockAtRisk = !!timing.anomaly || timing.clockState !== 'locked' || timing.estimatedErrorNs + timing.uncertaintyNs > timing.timingBudgetNs;
+      return <article className="service timing-card" key={siteId}>
+        <div className="section-head"><h3>{siteId === 'site-1' ? 'Site 1' : 'Site 2'} clock</h3><strong className={`service-status ${clockAtRisk ? 'at-risk' : 'meets-checks'}`}>
+          {timing.fresh ? timing.anomaly ? 'uncertain timing' : clockAtRisk ? `at-risk · ${timing.clockState}` : timing.clockState : 'telemetry stale'}
+        </strong></div>
+        <p>Active reference: {timing.activeSource.toUpperCase()} · estimated error {Math.round(timing.estimatedErrorNs)} ns ± {Math.round(timing.uncertaintyNs)} ns
+          {timing.clockState === 'holdover' && <> · holdover {timing.holdoverSeconds.toFixed(1)} s</>}</p>
+        <p className="muted">Switch workflow: {timing.workflow.status} · {timing.workflow.reason}</p>
+        {timing.anomaly && <p className="timing-anomaly">Uncertain timing anomaly: {timing.anomaly.reason} This does not identify a faulty source.</p>}
+        <div className="timing-sources">{(['gnss', 'ptp'] as const).map((source) => {
+          const reading = timing.sources?.[source];
+          const condition = timing.conditions[source];
+          return <div className="timing-source" key={source}>
+            <h4>{source.toUpperCase()} reference</h4>
+            <p>{reading ? reading.available ? `${reading.quality} · offset ${Math.round(reading.offsetNs ?? 0)} ns ± ${Math.round(reading.uncertaintyNs ?? 0)} ns` : 'unavailable' : 'waiting for sample'}</p>
+            <p className="muted">Dependency: {reading?.dependency ?? 'unknown'} · {reading?.dependencyState ?? 'unknown'}</p>
+            <div className="workflow-actions">{([
+              ['healthy', 'Restore'], ['degraded', 'Degrade'], ['unavailable', 'Make unavailable'],
+            ] as const).map(([nextCondition, label]) => <button key={nextCondition} className="secondary"
+              disabled={controlsDisabled || condition === nextCondition}
+              onClick={() => void action('/api/timing-condition', { site: siteId, source, condition: nextCondition })}>
+              {label}
+            </button>)}</div>
+          </div>;
+        })}</div>
+        <div className="timing-comparison">
+          <strong>Reference comparison:</strong> {timing.anomaly ? 'uncertain disagreement' : timing.disagreementNs === null ? 'not comparable (a source unavailable)' : `difference ${Math.round(timing.disagreementNs)} ns`}
+          <button className="secondary" disabled={controlsDisabled} onClick={() => void action('/api/timing-condition', {
+            site: siteId, source: 'comparison', condition: timing.conditions.comparison === 'disagreement' ? 'normal' : 'disagreement',
+          })}>{timing.conditions.comparison === 'disagreement' ? 'Restore agreement' : 'Simulate disagreement'}</button>
+        </div>
+        {timing.lastOutcome && <p className="muted">{timing.lastOutcome}</p>}
+        {timing.timeline.length > 0 && <details><summary>Timing workflow events</summary><ol>{timing.timeline.map((event, index) =>
+          <li key={`${event.at}-${index}`}>{event.message}</li>)}</ol></details>}
+      </article>;
+    })}</div>}
+    <p className="muted">Automatic switching requires three consecutive fresh quality samples and then three fresh verification samples. Disagreement is labeled uncertain; the simulator does not infer spoofing or which reference is at fault.</p>
   </section>;
 }
 
@@ -325,6 +389,7 @@ function App() {
         <span className="muted" aria-live="polite">{lab ? lab.paused ? 'Telemetry paused' : lab.fresh ? 'Telemetry fresh' : 'Telemetry stale — actions blocked' : 'Waiting for telemetry'}</span>
       </section>
       <ServicePanel lab={lab} />
+      <SynchronizationPanel lab={lab} busy={busy} anyTrial={anyTrial} action={action} />
       <section className="panel"><p className="eyebrow">SHARED SIMULATION</p><h2>Geographic transport topology</h2>
         <p className="muted">Fictional locations near Helsinki, not actual sites. Lines are schematic, not real routes or distance models.</p>
         <p className="muted map-note">Select a line or button to inspect it and simulate a fault. Thick lines are the active backhauls at each site. Green = healthy, orange = degraded or unavailable; dashed gray = unknown or unmeasured.</p>
