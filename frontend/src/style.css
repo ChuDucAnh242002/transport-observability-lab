@@ -27,6 +27,11 @@ button:focus-visible, select:focus-visible { outline: 3px solid #fff; outline-of
 .stats { display: flex; gap: 22px; flex-wrap: wrap; color: #c3d5e7; font-size: .9rem; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .grid .panel { min-width: 0; }
+.service-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; margin: 16px 0; }
+.service { border: 1px solid #435671; border-radius: 10px; padding: 16px; overflow-wrap: anywhere; }
+.service-status { font-size: .8rem; color: #9deee0; text-align: right; }
+.service-status.violation, .service-status.at-risk { color: #ffbf8f; }
+.service-status.unknown { color: #b6c8dc; }
 .grid button { margin: 4px 0 14px; }
 .muted { font-size: .88rem; line-height: 1.5; }
 pre { background: #0c1726; padding: 12px; border-radius: 8px; overflow: auto; max-height: 280px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .77rem; }

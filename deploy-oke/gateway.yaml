@@ -1,0 +1,77 @@
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: transport-dashboard
+  namespace: workshop-gateway
+spec:
+  entryPoints: [transport]
+  routes:
+    - match: PathPrefix(`/`) && (Method(`GET`) || Method(`HEAD`))
+      kind: Rule
+      services:
+        - {name: dashboard, namespace: transport-observability-lab, port: 8787}
+    - match: PathRegexp(`^/api/(scenario|pause|apply|reset|domain-scenario|workflow/(approve|dismiss))$`) && Method(`POST`)
+      kind: Rule
+      services:
+        - {name: dashboard, namespace: transport-observability-lab, port: 8787}
+  tls: {secretName: workshop-public-ip-tls}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: transport-grafana
+  namespace: workshop-gateway
+spec:
+  entryPoints: [labgrafana]
+  routes:
+    - match: PathPrefix(`/`) && (Method(`GET`) || Method(`HEAD`))
+      kind: Rule
+      services:
+        - {name: transport-grafana, namespace: transport-observability-lab, port: 3000}
+    - match: Path(`/api/ds/query`) && Method(`POST`)
+      kind: Rule
+      services:
+        - {name: transport-grafana, namespace: transport-observability-lab, port: 3000}
+  tls: {secretName: workshop-public-ip-tls}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: transport-optical-agent
+  namespace: workshop-gateway
+spec:
+  entryPoints: [laboptical]
+  routes:
+    - match: PathPrefix(`/`) && (Method(`GET`) || Method(`HEAD`))
+      kind: Rule
+      services:
+        - {name: agent-optical-viewer, namespace: transport-observability-lab, port: 8090}
+  tls: {secretName: workshop-public-ip-tls}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: transport-microwave-agent
+  namespace: workshop-gateway
+spec:
+  entryPoints: [labmicrowave]
+  routes:
+    - match: PathPrefix(`/`) && (Method(`GET`) || Method(`HEAD`))
+      kind: Rule
+      services:
+        - {name: agent-microwave-viewer, namespace: transport-observability-lab, port: 8090}
+  tls: {secretName: workshop-public-ip-tls}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: transport-ip-agent
+  namespace: workshop-gateway
+spec:
+  entryPoints: [labip]
+  routes:
+    - match: PathPrefix(`/`) && (Method(`GET`) || Method(`HEAD`))
+      kind: Rule
+      services:
+        - {name: agent-ip-viewer, namespace: transport-observability-lab, port: 8090}
+  tls: {secretName: workshop-public-ip-tls}

@@ -16,7 +16,7 @@ const tool = (name, id = 'call-1', args = '{}') => ({ id, type: 'function', func
 function fixture() {
   let now = 100000;
   const lab = new TransportLab(() => now);
-  lab.setScenario('degraded');
+  lab.setScenario('backup-unavailable');
   now += 2000; lab.tick();
   now += 2000; lab.tick();
   return lab;
@@ -96,12 +96,12 @@ test('AI endpoint is opt-in, guards concurrent requests and discards results aft
   for (let i = 0; i < 100 && !release; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.ok(release);
   assert.equal((await post({ id })).status, 409);
-  lab.workflow.approve(lab, id);
+  lab.setScenario('normal');
   release({ explanation: 'Old explanation', tools: ['get_workflow_evidence'] });
   const response = await first;
   assert.equal(response.status, 409);
   assert.match((await response.json()).error, /changed/);
-  assert.equal(lab.route, 'B');
+  assert.equal(lab.route, 'A');
 });
 
 test('AI endpoint reports upstream failures without changing the route', async (t) => {
@@ -117,7 +117,7 @@ test('AI endpoint reports upstream failures without changing the route', async (
   assert.equal(response.status, 502);
   assert.match((await response.json()).error, /HTTP 503/);
   assert.equal(lab.route, 'A');
-  assert.equal(lab.snapshot().workflow.status, 'awaiting-approval');
+  assert.equal(lab.snapshot().workflow.status, 'blocked');
 });
 
 test('disabled AI endpoint cannot initiate an investigation', async (t) => {
@@ -135,7 +135,7 @@ test('disabled AI endpoint cannot initiate an investigation', async (t) => {
   assert.equal(lab.route, 'A');
 });
 
-test('AI endpoint returns an advisory explanation while leaving approval to the operator', async (t) => {
+test('AI endpoint returns an advisory explanation without changing routes', async (t) => {
   const lab = fixture();
   let calls = 0;
   const foundry = foundryFromEnv(config, async () => ++calls === 1
@@ -156,7 +156,95 @@ test('AI endpoint returns an advisory explanation while leaving approval to the 
   assert.equal(result.workflowId, id);
   assert.deepEqual(result.tools, ['get_workflow_evidence']);
   assert.equal(lab.route, 'A');
-  assert.equal(lab.snapshot().workflow.status, 'awaiting-approval');
-  lab.workflow.approve(lab, id);
-  assert.equal(lab.route, 'B');
+  assert.equal(lab.snapshot().workflow.status, 'blocked');
+});
+
+test('a configured private port-forward can request an investigation without automatic model calls', async (t) => {
+  const lab = fixture();
+  let calls = 0;
+  const foundry = { investigate: async () => {
+    calls++;
+    return { explanation: 'Review the measured loss and delay.', tools: ['get_workflow_evidence'] };
+  } };
+  const server = createLabServer({
+    lab, foundry, publicOrigin: 'https://192.0.2.1:9445', privateOrigin: 'http://127.0.0.1:8787',
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const state = await (await fetch(`${base}/api/state`)).json();
+  assert.equal(state.ai.enabled, true);
+  assert.equal(state.ai.privateOrigin, 'http://127.0.0.1:8787');
+  assert.equal(calls, 0);
+  const response = await fetch(`${base}/api/workflow/ai-investigate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: state.ai.privateOrigin },
+    body: JSON.stringify({ id: state.workflow.id }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(calls, 1);
+  assert.equal(lab.route, 'A');
+});
+
+test('AI endpoint uses the selected site evidence without changing either route', async (t) => {
+  let now = 100000;
+  const lab = new TransportLab(() => now);
+  lab.setLinkCondition('site-2-microwave-backhaul', 'unavailable');
+  lab.setLinkCondition('site-2-fiber-backhaul', 'degraded');
+  now += 2000; lab.tick();
+  now += 2000; lab.tick();
+  let seen;
+  const server = createLabServer({ lab, foundry: { investigate: async (workflow) => {
+    seen = workflow;
+    return { explanation: 'Backup is unavailable.', tools: ['get_workflow_evidence'] };
+  } } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const workflow = lab.snapshot().sites['site-2'].workflow;
+  const response = await fetch(`${base}/api/workflow/ai-investigate`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ site: 'site-2', id: workflow.id }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).site, 'site-2');
+  assert.equal(seen.site, 'site-2');
+  assert.equal(seen.evidence.pathB.available, false);
+  assert.equal(lab.route, 'A');
+  assert.equal(lab.site2.route, 'A');
+});
+
+test('site 2 investigation ignores site 1 changes but discards changed site 2 evidence', async (t) => {
+  let now = 100000;
+  const lab = new TransportLab(() => now);
+  lab.setLinkCondition('site-2-microwave-backhaul', 'unavailable');
+  lab.setLinkCondition('site-2-fiber-backhaul', 'degraded');
+  now += 2000; lab.tick();
+  now += 2000; lab.tick();
+  let release;
+  const foundry = { investigate: () => new Promise((resolve) => { release = resolve; }) };
+  const server = createLabServer({ lab, foundry });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = () => fetch(`${base}/api/workflow/ai-investigate`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ site: 'site-2', id: lab.snapshot().sites['site-2'].workflow.id }),
+  });
+  const first = post();
+  for (let i = 0; i < 100 && !release; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(release);
+  lab.setLinkCondition('fiber-backhaul', 'degraded');
+  release({ explanation: 'Site 2 evidence remains valid.', tools: ['get_workflow_evidence'] });
+  assert.equal((await first).status, 200);
+  release = null;
+  const second = post();
+  for (let i = 0; i < 100 && !release; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(release);
+  lab.setLinkCondition('site-2-microwave-backhaul', 'healthy');
+  release({ explanation: 'This is stale.', tools: ['get_workflow_evidence'] });
+  assert.equal((await second).status, 409);
 });

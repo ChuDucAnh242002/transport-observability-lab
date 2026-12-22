@@ -32,6 +32,63 @@ test('fictional topology locations cover every node and all links reference them
   }
 });
 
+test('expanded topology supplies distinct link measurements without changing Site 1 routing', () => {
+  const lab = new TransportLab(() => 100000);
+  const normal = lab.snapshot();
+  const links = normal.domainSample.links;
+  assert.equal(topology.links.filter((link) => link.role === 'fronthaul').length, 3);
+  assert.equal(topology.links.filter((link) => link.medium).length, 4);
+  assert.equal(Object.keys(links).length, 7);
+  assert.equal(links['fiber-backhaul'].loss_ratio, normal.measurements.A.loss);
+  assert.equal(links['microwave-backhaul'].loss_ratio, normal.measurements.B.loss);
+  assert.notEqual(links['optical-fronthaul'].received_power_dbm, links['optical-fronthaul-2'].received_power_dbm);
+  lab.setScenario('degraded');
+  const fault = lab.snapshot();
+  assert.deepEqual(fault.domainSample.links['site-2-fiber-backhaul'], links['site-2-fiber-backhaul']);
+  assert.deepEqual(fault.domainSample.links['site-2-microwave-backhaul'], links['site-2-microwave-backhaul']);
+  assert.equal(fault.recommendation.eligible, true);
+  lab.setScenario('backup-unavailable');
+  assert.equal(lab.snapshot().domainSample.links['microwave-backhaul'].available, 0);
+  assert.equal('loss_ratio' in lab.snapshot().domainSample.links['microwave-backhaul'], false);
+});
+
+test('new link health requires its own fresh domain observation', () => {
+  const now = 100000;
+  const lab = new TransportLab(() => now);
+  const state = lab.snapshot();
+  const scenario = state.domainSample.scenario;
+  const link = topology.links.find((item) => item.id === 'site-2-fiber-backhaul');
+  const current = { at: now, scenario, links: state.domainSample.links };
+  const observations = { ip: { ok: true, data: { status: { state: 'connected' }, current } } };
+  assert.equal(linkStatus(link, scenario, observations, state, now), 'healthy');
+  current.links['site-2-fiber-backhaul'].loss_ratio = 0.02;
+  assert.equal(linkStatus(link, scenario, observations, state, now), 'degraded');
+  assert.equal(linkStatus(link, scenario, observations, state, now + 10001), 'unknown');
+  delete current.links['site-2-fiber-backhaul'];
+  assert.equal(linkStatus(link, scenario, observations, state, now), 'unknown');
+  assert.equal(linkStatus(topology.links.find((item) => item.id === 'site-2-interconnect'), scenario, observations, state, now), 'unknown');
+  assert.equal(activeLink(link, state), true);
+  assert.equal(activeLink(topology.links.find((item) => item.id === 'site-2-microwave-backhaul'), state), false);
+});
+
+test('map shows each selected simulated fault and its restoration', () => {
+  const now = 100000;
+  const lab = new TransportLab(() => now);
+  for (const link of topology.links.filter((item) => item.domain)) {
+    for (const [condition, expected] of [['degraded', 'degraded'], ['unavailable', 'degraded'], ['healthy', 'healthy']]) {
+      lab.setLinkCondition(link.id, condition);
+      const state = lab.snapshot();
+      const scenario = state.domainSample.scenario;
+      const observations = Object.fromEntries(['optical', 'microwave', 'ip'].map((domain) => [domain, {
+        ok: true, data: { status: { state: 'connected' }, current: {
+          at: now, scenario, metrics: state.domainSample.metrics[domain], links: state.domainSample.links,
+        } },
+      }]));
+      assert.equal(linkStatus(link, scenario, observations, state, now), expected, `${link.id}: ${condition}`);
+    }
+  }
+});
+
 test('map status uses fresh matching link measurements and preserves unknown', () => {
   const now = 100000;
   const scenario = { name: 'normal', revision: 1 };
@@ -92,19 +149,19 @@ test('collectors do not republish a paused or stale shared sample', async () => 
     },
   });
   await service.collect();
-  assert.equal(published, 3);
+  assert.equal(published, 11);
   await service.collect();
-  assert.equal(published, 3);
+  assert.equal(published, 11);
   lab.setPaused(true);
   now += 11000;
   await service.collect();
-  assert.equal(published, 3);
+  assert.equal(published, 11);
   lab.setPaused(false);
   await service.collect();
-  assert.equal(published, 6);
+  assert.equal(published, 22);
   now += 11000;
   await service.collect();
-  assert.equal(published, 6);
+  assert.equal(published, 22);
 });
 
 test('collector reports scenario failures and never publishes fabricated samples', async () => {
@@ -126,6 +183,91 @@ test('collector reports scenario failures and never publishes fabricated samples
   } finally { service.server.close(); }
 });
 
+test('all physical links reach their domain agents and Prometheus with distinct identities', async (t) => {
+  const lab = new TransportLab(() => 100000);
+  const state = lab.snapshot();
+  for (const domain of ['optical', 'microwave', 'ip']) {
+    const sent = [];
+    const service = createDistributedService({
+      domain, node: 'worker-1', pod: `${domain}-pod`, clock: () => 100000,
+      agent: { request: async (_path, options) => { sent.push(JSON.parse(options.body)); return new Response('{}'); } },
+      scenarioURL: 'http://example.test', fetcher: async () => new Response(JSON.stringify({
+        name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample,
+      })),
+    });
+    await service.collect();
+    service.server.listen(0, '127.0.0.1');
+    await once(service.server, 'listening');
+    t.after(() => service.server.close());
+    const base = `http://127.0.0.1:${service.server.address().port}`;
+    const current = (await (await fetch(`${base}/observation`)).json()).current;
+    const text = await (await fetch(`${base}/metrics`)).text();
+    for (const link of topology.links.filter((item) => item.domain === domain)) {
+      assert.deepEqual(current.links[link.id], state.domainSample.links[link.id]);
+      for (const [key, value] of Object.entries(current.links[link.id])) {
+        assert.ok(sent.some((row) => row.subject === `link:${link.id}` && row.metric_type === `link_${key}` && row.value === value));
+        assert.ok(text.includes(`transport_link_${key}{domain="${domain}",node="worker-1",pod="${domain}-pod",provenance="synthetic",site="${link.site}",link="${link.id}"} ${value}`));
+      }
+    }
+  }
+});
+
+test('link faults flow through collectors and omit unavailable backhaul probe data', async (t) => {
+  let now = 100000;
+  const lab = new TransportLab(() => now);
+  for (const [domain, id] of [['optical', 'site-2-optical-fronthaul'], ['microwave', 'microwave-backhaul'], ['ip', 'site-2-fiber-backhaul']]) {
+    const sent = [];
+    const service = createDistributedService({
+      domain, node: 'worker-1', pod: `${domain}-pod`, clock: () => now,
+      agent: { request: async (_path, options) => { sent.push(JSON.parse(options.body)); return new Response('{}'); } },
+      scenarioURL: 'http://example.test', fetcher: async () => {
+        const state = lab.snapshot();
+        return new Response(JSON.stringify({ name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample }));
+      },
+    });
+    lab.setLinkCondition(id, 'unavailable');
+    await service.collect();
+    service.server.listen(0, '127.0.0.1');
+    await once(service.server, 'listening');
+    t.after(() => service.server.close());
+    const base = `http://127.0.0.1:${service.server.address().port}`;
+    const current = await (await fetch(`${base}/observation`)).json();
+    assert.equal(current.status.state, 'connected');
+    assert.equal(current.current.links[id].available, 0);
+    assert.ok(sent.some((row) => row.subject === `link:${id}` && row.metric_type === 'link_available' && row.value === 0));
+    const text = await (await fetch(`${base}/metrics`)).text();
+    assert.match(text, new RegExp(`transport_link_available\\{[^}]*link="${id}"\\} 0`));
+    if (domain !== 'optical') {
+      assert.ok(!sent.some((row) => row.subject === `link:${id}` && row.metric_type === 'link_loss_ratio'));
+      assert.doesNotMatch(text, new RegExp(`transport_link_loss_ratio\\{[^}]*link="${id}"\\}`));
+    }
+    lab.setLinkCondition(id, 'healthy');
+    now += 2000;
+  }
+});
+
+test('collector rejects an incomplete per-link observation instead of publishing it', async (t) => {
+  const lab = new TransportLab(() => 100000);
+  const state = lab.snapshot();
+  delete state.domainSample.links['site-2-fiber-backhaul'];
+  let published = 0;
+  const service = createDistributedService({
+    domain: 'ip', node: 'worker-1', pod: 'pod-1', clock: () => 100000,
+    agent: { request: async () => { published++; return new Response('{}'); } },
+    scenarioURL: 'http://example.test', fetcher: async () => new Response(JSON.stringify({
+      name: state.scenario, revision: state.revision, paused: false, sample: state.domainSample,
+    })),
+  });
+  await service.collect();
+  service.server.listen(0, '127.0.0.1');
+  await once(service.server, 'listening');
+  t.after(() => service.server.close());
+  const result = await (await fetch(`http://127.0.0.1:${service.server.address().port}/observation`)).json();
+  assert.equal(result.status.state, 'error');
+  assert.match(result.status.error, /Invalid or stale/);
+  assert.equal(published, 0);
+});
+
 test('collector publishes its domain samples and rejects a different agent owner', async () => {
   const sent = [];
   const lab = new TransportLab(() => 100000);
@@ -143,8 +285,9 @@ test('collector publishes its domain samples and rejects a different agent owner
     scenarioURL: 'http://example.test', fetcher: async () => new Response(JSON.stringify({ name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample })),
   });
   await service.collect();
-  assert.equal(sent.length, 4);
-  assert.ok(sent.every((row) => row.node_id === 'node-1' && row.subject === 'link:microwave-backhaul'));
+  assert.equal(sent.length, 16);
+  assert.ok(sent.every((row) => row.node_id === 'node-1'));
+  assert.ok(sent.some((row) => row.subject === 'link:site-2-microwave-backhaul' && row.metric_type === 'link_capacity_mbps'));
   assert.equal(sent.find((row) => row.metric_type === 'microwave_ip_loss_ratio').value, state.measurements.B.loss);
   assert.equal(sent.find((row) => row.metric_type === 'microwave_control_wave').value, state.domainSample.metrics.ip.control_wave);
   service.server.listen(0, '127.0.0.1');
@@ -187,10 +330,12 @@ test('Prometheus exposes synthetic values only while observations are fresh', as
     text = await (await fetch(`${base}/metrics`)).text();
     assert.match(text, /transport_observation_fresh\{[^}]+\} 1/);
     assert.match(text, /transport_microwave_capacity_mbps\{domain="microwave",node="node-1",pod="pod-1",provenance="synthetic"\} /);
+    assert.match(text, /transport_link_capacity_mbps\{[^}]*site="site-2",link="site-2-microwave-backhaul"\}/);
     now += 10001;
     text = await (await fetch(`${base}/metrics`)).text();
     assert.match(text, /transport_observation_fresh\{[^}]+\} 0/);
     assert.doesNotMatch(text, /transport_microwave_capacity_mbps\{/);
+    assert.doesNotMatch(text, /transport_link_capacity_mbps\{/);
     agentHealthy = false;
     lab.tick();
     await service.collect();
@@ -302,7 +447,7 @@ test('microwave fault shares path B IP and control with the same agent before an
   assert.equal((await post('/api/scenario', { scenario: 'shared-fault' })).status, 200);
   await service.collect();
   const fault = Object.fromEntries(sent.slice(4).map((s) => [s.metric_type, s.value]));
-  assert.ok(sent.every((s) => s.node_id === 'worker-2' && s.subject === 'link:microwave-backhaul'));
+  assert.ok(sent.every((s) => s.node_id === 'worker-2'));
   assert.ok(fault.microwave_capacity_mbps < normal.microwave_capacity_mbps);
   assert.ok(fault.microwave_ip_loss_ratio > normal.microwave_ip_loss_ratio);
   assert.equal(fault.microwave_control_wave, normal.microwave_control_wave);
@@ -323,7 +468,8 @@ test('microwave fault shares path B IP and control with the same agent before an
   assert.equal((await post('/api/scenario', { scenario: 'backup-unavailable' })).status, 200);
   const before = sent.length;
   await service.collect();
-  assert.deepEqual(sent.slice(before).map((s) => s.metric_type).sort(), ['microwave_capacity_mbps', 'microwave_signal_dbm']);
+  assert.deepEqual(sent.slice(before).filter((s) => s.metric_type.startsWith('microwave_')).map((s) => s.metric_type).sort(), ['microwave_capacity_mbps', 'microwave_signal_dbm']);
+  assert.ok(!sent.slice(before).some((s) => s.subject === 'link:microwave-backhaul' && s.metric_type === 'link_loss_ratio'));
   const metrics = await (await fetch(`http://127.0.0.1:${service.server.address().port}/metrics`)).text();
   assert.doesNotMatch(metrics, /transport_microwave_ip_loss_ratio\{/);
 });

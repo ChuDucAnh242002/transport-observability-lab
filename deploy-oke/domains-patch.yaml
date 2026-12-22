@@ -1,0 +1,55 @@
+- op: add
+  path: /spec/template/spec/imagePullSecrets
+  value: [{name: ghcr-pull}]
+- op: add
+  path: /spec/template/spec/securityContext
+  value: {runAsNonRoot: true}
+- op: add
+  path: /spec/template/spec/containers/0/securityContext/runAsUser
+  value: 1000
+- op: add
+  path: /spec/template/spec/containers/0/securityContext/runAsGroup
+  value: 1000
+- op: add
+  path: /spec/template/spec/containers/1/securityContext/runAsUser
+  value: 65532
+- op: add
+  path: /spec/template/spec/containers/1/securityContext/runAsGroup
+  value: 65532
+- op: replace
+  path: /spec/template/spec/containers/1/volumeMounts
+  value:
+    - {name: config, mountPath: /etc/di-agent, readOnly: true}
+- op: remove
+  path: /spec/template/spec/containers/1/readinessProbe
+- op: add
+  path: /spec/template/spec/containers/-
+  value:
+    name: agent-viewer
+    image: docker.io/library/nginx:1.28-alpine
+    command: ["nginx", "-g", "daemon off;"]
+    ports: [{name: agent-viewer, containerPort: 8090}]
+    readinessProbe: {httpGet: {path: /healthz, port: agent-viewer}, periodSeconds: 5}
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
+      limits: {cpu: 100m, memory: 64Mi}
+    securityContext:
+      runAsUser: 101
+      runAsGroup: 101
+      runAsNonRoot: true
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities: {drop: ["ALL"]}
+      seccompProfile: {type: RuntimeDefault}
+    volumeMounts:
+      - {name: viewer-config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
+      - {name: viewer-tmp, mountPath: /tmp}
+- op: replace
+  path: /spec/template/spec/volumes
+  value:
+    - name: config
+      configMap: {name: domain-agent-config}
+    - name: viewer-config
+      configMap: {name: agent-viewer-config}
+    - name: viewer-tmp
+      emptyDir: {sizeLimit: 16Mi}

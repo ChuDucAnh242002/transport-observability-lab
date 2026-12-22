@@ -5,22 +5,30 @@ import type { LatLngExpression } from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './style.css';
 import { activeLink, linkStatus } from './topology';
-import type { Link, Measurement, Observations, Result, Scenario, Simulation, Topology } from './topology';
+import type { Link, Measurement, Observations, Result, Scenario, Simulation, SiteId, SiteSimulation, Topology } from './topology';
 
-type LabState = Simulation & {
-  scenario: string;
-  recommendation: { eligible: boolean; reason: string; to?: 'A' | 'B' };
-  trial: null | { samples: unknown[] };
-  bridge: { enabled: boolean; state: string; error?: string | null };
-  ai: { enabled: boolean; busy: boolean };
-  events: { at: number; message: string; baseline?: Measurement; observed?: Measurement }[];
-  workflow: {
+type Workflow = {
     id: number; status: string; reason: string; samples: number; requiredSamples: number;
     proposal: null | { from: 'A' | 'B'; to: 'A' | 'B' };
     evidence: null | { at: number; pathA: Measurement; pathB: Measurement; opticalPowerDbm: number; microwaveCapacityMbps: number; ipLoss: number };
     discovery: { state: string; reason?: string; domains?: Record<string, { error?: string; total?: number; candidates?: { from: string; to: string; status: string }[] }> };
     timeline: { at: number; message: string }[];
-  };
+};
+type Service = {
+  id: string; name: string; site: SiteId; from: string; to: string; links: string[];
+  demandMbps: number; minThroughputMbps: number; maxRttMs?: number; maxJitterMs?: number; maxLoss: number;
+  status: 'meets-checks' | 'violation' | 'unknown' | 'at-risk'; reasons: string[]; remediation: string;
+  path: { throughputMbps: number | null; rttMs: number | null; jitterMs: number | null; loss: number | null };
+};
+type LabState = Simulation & {
+  grafanaURL: string;
+  scenario: string;
+  faults: Record<string, 'degraded' | 'unavailable'>;
+  bridge: { enabled: boolean; state: string; error?: string | null };
+  ai: { enabled: boolean; busy: boolean; privateOrigin: string | null };
+  events: { at: number; message: string; site?: SiteId; baseline?: Measurement; observed?: Measurement }[];
+  services: Service[];
+  sites: Record<SiteId, SiteSimulation & { workflow: Workflow; recommendation: { eligible: boolean; reason: string; to?: 'A' | 'B' } }>;
 };
 type Distributed = { topology: Topology; scenario: Scenario; observations: Observations };
 type Candidate = { CandidateID: string; FromID: string; ToID: string; Status: string; NObservations: number; MIScore: number; PValue: number; Reason?: string };
@@ -41,31 +49,50 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 const post = (path: string, value: object = {}) => request(path, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(value),
 });
+const routeName = (route: 'A' | 'B') => route === 'A' ? 'fiber backhaul' : 'microwave backhaul';
+const readable = (text: string) => text.replace(/Path A/g, 'Fiber backhaul').replace(/Path B/g, 'Microwave backhaul')
+  .replace(/path A/g, 'fiber backhaul').replace(/path B/g, 'microwave backhaul')
+  .replace(/route A/g, 'fiber backhaul').replace(/route B/g, 'microwave backhaul')
+  .replace(/→ A\b/g, '→ fiber backhaul').replace(/→ B\b/g, '→ microwave backhaul');
+const linkName = (link: Link) => `${link.site === 'site-1' ? 'Site 1' : 'Site 2'} · ${
+  link.id === 'optical-fronthaul-2' ? 'Fronthaul 2' : link.role === 'fronthaul' ? 'Fronthaul 1'
+    : link.role === 'logical interconnect' ? 'Site interconnect' : link.medium === 'fiber' ? 'Fiber backhaul' : 'Microwave backhaul'}`;
 
 function MapView({ data, lab, selected, select }: { data: Distributed; lab: LabState | null; selected: string | null; select: (id: string) => void }) {
+  const [tileSource, setTileSource] = useState<'osm' | 'opentopomap'>('osm');
   const colors = { healthy: '#087b6a', degraded: '#c34b00', unknown: '#66717d' };
-  return <MapContainer center={[60.195, 24.72]} zoom={10} className="geographic-map" scrollWheelZoom aria-label="Fictional transport network map">
-    <TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" maxZoom={19}
-      attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' />
-    {data.topology.links.map((link) => {
-      const from = data.topology.locations[link.from], to = data.topology.locations[link.to];
-      if (!from || !to) return null;
-      const bend = link.id === 'fiber-backhaul' ? 0.012 : link.id === 'microwave-backhaul' ? -0.012 : 0;
-      const points: LatLngExpression[] = [from, [(from[0] + to[0]) / 2 + bend, (from[1] + to[1]) / 2], to];
-      const status = linkStatus(link, data.scenario, data.observations, lab);
-      const active = activeLink(link, lab);
-      return <Polyline key={link.id} positions={points} pathOptions={{ color: colors[status], weight: active ? 9 : selected === link.id ? 7 : 4, dashArray: status === 'unknown' ? '8 6' : undefined }}
-        eventHandlers={{ click: () => select(link.id) }}>
-        <Tooltip sticky>{link.id}: {status}{active ? ' · ACTIVE PATH' : ''}</Tooltip>
-      </Polyline>;
-    })}
-    {data.topology.nodes.map((node) => {
-      const position = data.topology.locations[node];
-      return position && <CircleMarker key={node} center={position} radius={8} pathOptions={{ color: '#12314d', fillColor: '#fff', fillOpacity: 1 }}>
-        <Tooltip>{node}</Tooltip><Popup><strong>{node}</strong><br />Fictional location</Popup>
-      </CircleMarker>;
-    })}
-  </MapContainer>;
+  const tileUrl = tileSource === 'osm'
+    ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+    : 'https://a.tile.opentopomap.org/{z}/{x}/{y}.png';
+  const attribution = tileSource === 'osm'
+    ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | &copy; <a href="https://opentopomap.org/about">OpenTopoMap</a> (CC-BY-SA)';
+  return <>
+    <MapContainer center={[60.195, 24.72]} zoom={10} className="geographic-map" scrollWheelZoom aria-label="Fictional transport network map">
+      <TileLayer key={tileSource} url={tileUrl} maxZoom={19} maxNativeZoom={tileSource === 'osm' ? 19 : 17}
+        attribution={attribution}
+        eventHandlers={tileSource === 'osm' ? { tileerror: () => setTileSource('opentopomap') } : undefined} />
+      {data.topology.links.map((link) => {
+        const from = data.topology.locations[link.from], to = data.topology.locations[link.to];
+        if (!from || !to) return null;
+        const bend = link.medium === 'fiber' ? 0.012 : link.medium === 'microwave' ? -0.012 : 0;
+        const points: LatLngExpression[] = [from, [(from[0] + to[0]) / 2 + bend, (from[1] + to[1]) / 2], to];
+        const status = linkStatus(link, data.scenario, data.observations, lab);
+        const active = activeLink(link, lab);
+        return <Polyline key={link.id} positions={points} pathOptions={{ color: colors[status], weight: active ? 9 : selected === link.id ? 7 : 4, dashArray: status === 'unknown' ? '8 6' : undefined }}
+          eventHandlers={{ click: () => select(link.id) }}>
+          <Tooltip sticky>{linkName(link)}: {status}{active ? ' · ACTIVE' : ''}</Tooltip>
+        </Polyline>;
+      })}
+      {data.topology.nodes.map((node) => {
+        const position = data.topology.locations[node];
+        return position && <CircleMarker key={node} center={position} radius={8} pathOptions={{ color: '#12314d', fillColor: '#fff', fillOpacity: 1 }}>
+          <Tooltip>{node}</Tooltip><Popup><strong>{node}</strong><br />Fictional location</Popup>
+        </CircleMarker>;
+      })}
+    </MapContainer>
+    {tileSource === 'opentopomap' && <p className="muted" role="status">OpenStreetMap tiles could not be loaded; showing OpenTopoMap instead.</p>}
+  </>;
 }
 
 function CandidateList({ candidates }: { candidates: Candidate[] }) {
@@ -77,19 +104,44 @@ function CandidateList({ candidates }: { candidates: Candidate[] }) {
   </li>)}</ul>;
 }
 
-function WorkflowPanel({ lab, action }: { lab: LabState | null; action: (path: string, value: object) => void }) {
+function ServicePanel({ lab }: { lab: LabState | null }) {
+  return <section className="panel" aria-live="polite">
+    <p className="eyebrow">FICTIONAL SERVICE POLICIES</p><h2>Service and SLA visibility</h2>
+    <p className="muted">Checks cover modeled backhaul and fronthaul availability/power, not an end-to-end SLA guarantee. The interconnect and fronthaul packet performance are unmeasured. This is not network slicing.</p>
+    {!lab ? <p>Waiting for simulation state.</p> : <div className="service-grid">{lab.services.map((service) =>
+      <article className="service" key={service.id}>
+        <div className="section-head"><h3>{service.name}</h3><strong className={`service-status ${service.status}`}>
+          {service.status === 'meets-checks' ? 'Modeled checks pass' : service.status.replace('-', ' ')}
+        </strong></div>
+        <p>{service.from} → {service.to}</p>
+        <p className="muted">Traversed links: {service.links.join(' → ')}</p>
+        <p>Uplink demand: {service.demandMbps} Mbit/s · estimated backhaul delivered: {service.path.throughputMbps === null ? 'unknown' : `${service.path.throughputMbps.toFixed(2)} Mbit/s`}</p>
+        <p>Backhaul: RTT {service.path.rttMs === null ? 'unknown' : `${service.path.rttMs.toFixed(2)} ms`} · estimated jitter {service.path.jitterMs === null ? 'unknown' : `${service.path.jitterMs.toFixed(2)} ms`} · loss {service.path.loss === null ? 'unknown' : `${(service.path.loss * 100).toFixed(2)}%`}</p>
+        <p className="muted">Policy: throughput ≥ {service.minThroughputMbps} Mbit/s · loss ≤ {(service.maxLoss * 100).toFixed(1)}%
+          {service.maxRttMs !== undefined && <> · RTT ≤ {service.maxRttMs} ms</>}
+          {service.maxJitterMs !== undefined && <> · estimated jitter ≤ {service.maxJitterMs} ms</>}</p>
+        <p>{service.reasons.length ? service.reasons.join(' ') : 'No modeled check is violated.'}</p>
+        <p className="muted">Possible action: {service.remediation}</p>
+      </article>)}</div>}
+    <p className="muted">Demand is fixed; estimated delivered throughput uses assumed fiber capacity or simulated microwave capacity, background utilization and loss. Jitter is a synthetic RTT-derived proxy, not a measured packet variation. No contention between services is modeled. Service-only violations do not trigger automatic switching.</p>
+  </section>;
+}
+
+function WorkflowPanel({ lab, siteId }: { lab: LabState | null; siteId: SiteId }) {
   const [aiResult, setAiResult] = useState<{ explanation: string; tools: string[]; workflowId: number; evidenceAt: number; status: string } | null>(null);
   const [aiError, setAiError] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
-  const workflow = lab?.workflow;
+  const site = lab?.sites[siteId];
+  const workflow = site?.workflow;
   const evidence = workflow?.evidence;
-  const path = (m: Measurement) => `${m.available ? 'available' : 'unavailable'} · loss ${(m.loss * 100).toFixed(2)}% · RTT ${m.delayMs.toFixed(1)} ms · utilization ${(m.utilization * 100).toFixed(1)}%`;
+  const privateAi = !!lab?.ai.privateOrigin && window.location.origin !== lab.ai.privateOrigin;
+  const path = (m: Measurement) => m.available ? `available · loss ${(m.loss * 100).toFixed(2)}% · RTT ${m.delayMs.toFixed(1)} ms · utilization ${(m.utilization * 100).toFixed(1)}%` : 'unavailable';
   async function investigateWithAI() {
     if (!workflow) return;
     setAiBusy(true); setAiError(''); setAiResult(null);
     try {
       const result = await request<{ explanation: string; tools: string[]; workflowId: number; evidenceAt: number }>('/api/workflow/ai-investigate', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: workflow.id }),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ site: siteId, id: workflow.id }),
       });
       setAiResult({ ...result, status: workflow.status });
     } catch (e) { setAiError(message(e)); }
@@ -97,15 +149,15 @@ function WorkflowPanel({ lab, action }: { lab: LabState | null; action: (path: s
   }
   const aiCurrent = aiResult && aiResult.workflowId === workflow?.id && aiResult.evidenceAt === evidence?.at && aiResult.status === workflow?.status;
   return <section className="panel" aria-live="polite">
-    <p className="eyebrow">DETERMINISTIC WORKFLOW</p><h2>Path A investigation</h2>
+    <p className="eyebrow">AUTOMATIC DETERMINISTIC WORKFLOW</p><h2>{siteId === 'site-1' ? 'Site 1' : 'Site 2'} investigation</h2>
     {!workflow ? <p>Waiting for simulation state.</p> : <>
       <p><strong>{workflow.status.replaceAll('-', ' ')}</strong> · {workflow.samples}/{workflow.requiredSamples} fresh degraded samples</p>
-      <p>{workflow.reason}</p>
+      <p>{readable(workflow.reason)}</p>
       {evidence && <div className="workflow-evidence">
         <h3>Investigation snapshot</h3>
         <p>Simulated measurements at {new Date(evidence.at).toLocaleTimeString()}:</p>
-        <ul><li>Fiber backhaul, path A: {path(evidence.pathA)}</li>
-          <li>Microwave backhaul, path B: {path(evidence.pathB)}</li>
+        <ul><li>Fiber backhaul: {path(evidence.pathA)}</li>
+          <li>Microwave backhaul: {path(evidence.pathB)}</li>
           <li>Optical fronthaul power: {evidence.opticalPowerDbm.toFixed(1)} dBm · microwave capacity: {evidence.microwaveCapacityMbps.toFixed(1)} Mbit/s · active-path IP loss: {(evidence.ipLoss * 100).toFixed(2)}%</li></ul>
         <p className="muted">Optical fronthaul is separate from backhaul. A path switch does not repair it.</p>
       </div>}
@@ -118,27 +170,24 @@ function WorkflowPanel({ lab, action }: { lab: LabState | null; action: (path: s
             <li key={`${candidate.from}-${candidate.to}`}>{candidate.from} ↔ {candidate.to} · {candidate.status}</li>)}</ul> : null}
           {(result.total ?? 0) > 10 && <p className="muted">Showing the first 10 candidates.</p>}
         </div>)}
-        <p className="muted">Candidate history may be old; correlation is not causation. It does not determine the route proposal.</p>
+        <p className="muted">Candidates come from shared domain agents and may include either site. History may be old; correlation is not causation and does not determine the route.</p>
       </div>}
       <div className="experiment-evidence">
-        <h3>Optional Azure Foundry investigation</h3>
+        <h3>Azure Foundry investigation</h3>
         <p className="muted">On request, synthetic measurements and filtered candidate summaries are sent to your configured Azure deployment. Model calls may incur cost. The model cannot change routes; its explanation may be wrong.</p>
-        <button className="secondary" disabled={!lab?.ai.enabled || aiBusy || lab.ai.busy || !evidence || !['blocked', 'awaiting-approval'].includes(workflow.status)}
+        <button className="secondary" disabled={!lab?.ai.enabled || privateAi || aiBusy || lab.ai.busy || !evidence || !['blocked', 'verifying', 'completed', 'rolled-back'].includes(workflow.status)}
           onClick={() => void investigateWithAI()}>{aiBusy ? 'Investigating…' : 'Investigate with Azure Foundry'}</button>
-        {!lab?.ai.enabled && <p className="muted">Azure Foundry is not configured.</p>}
+        {!lab?.ai.enabled && <p className="muted">Azure Foundry is unavailable: configure its credentials as described in the README.</p>}
+        {privateAi && <p className="muted">Azure investigations require a private dashboard port-forward to {lab?.ai.privateOrigin}; see the README.</p>}
         {aiError && <p className="error" role="alert">{aiError}</p>}
         {aiCurrent && <><p className="ai-explanation">{aiResult.explanation}</p>
           <p className="muted">Read-only tools: {aiResult.tools.join(', ')}. Evidence captured {new Date(aiResult.evidenceAt).toLocaleTimeString()}.</p></>}
         {aiResult && !aiCurrent && <p className="muted">The previous AI explanation is hidden because the workflow changed.</p>}
       </div>
-      {workflow.status === 'awaiting-approval' && workflow.proposal && <div className="workflow-actions">
-        <button onClick={() => action('/api/workflow/approve', { id: workflow.id })}>Approve simulated {workflow.proposal.from} → {workflow.proposal.to} trial</button>
-        <button className="secondary" onClick={() => action('/api/workflow/dismiss', { id: workflow.id })}>Dismiss proposal</button>
-      </div>}
-      {workflow.status === 'verifying' && <p>Verifying: {lab?.trial?.samples.length ?? 0}/3 samples</p>}
+      {workflow.status === 'verifying' && <p>Automatically switched to {workflow.proposal && routeName(workflow.proposal.to)} · verifying: {site?.trial?.samples.length ?? 0}/3 samples</p>}
       {workflow.timeline.length > 0 && <><h3>Workflow timeline</h3><ol>{workflow.timeline.map((event, index) =>
-        <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleTimeString()} — {event.message}</li>)}</ol></>}
-      <p className="muted">Only active path A is automated in this first workflow. Approval rechecks current safety rules; no real network is changed.</p>
+        <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleTimeString()} — {readable(event.message)}</li>)}</ol></>}
+      <p className="muted">The active backhaul is monitored in either direction. An alternative must also pass modeled service checks; failed verification rolls back. Recovery alone does not switch routes.</p>
     </>}
   </section>;
 }
@@ -156,13 +205,13 @@ function ExperimentEvidence({ insights, error, checkedAt, inspect, available }: 
   const control = candidates.filter((c) => ['microwave_signal_dbm', 'microwave_capacity_mbps', 'microwave_ip_loss_ratio'].some((metric) => matches(c, metric, 'microwave_control_wave')));
   return <div className="experiment-evidence">
     <h3>Microwave / IP discovery experiment</h3>
-    <p className="muted">The microwave agent receives synthetic signal, capacity, path B IP loss and an independent control signal for the same modeled link. Path B values are simulated probes even when it is on standby.</p>
+    <p className="muted">The microwave agent receives synthetic signal, capacity, microwave backhaul IP loss and an independent control signal for the same modeled link. These are simulated probes even when it is on standby.</p>
     <button className="secondary" disabled={!available} onClick={inspect}>Refresh discovery evidence</button>
     {error && <p className="error" role="alert">{error}</p>}
     {checkedAt && <p className="muted">Evidence snapshot: {new Date(checkedAt).toLocaleTimeString()}. Refresh to inspect the latest results.</p>}
     {result && !result.ok && <p className="error">Microwave agent unavailable: {result.error}</p>}
     {result?.ok && <>
-      <p>Signal or capacity ↔ path B IP loss</p><CandidateList candidates={related} />
+      <p>Signal or capacity ↔ microwave backhaul IP loss</p><CandidateList candidates={related} />
       <p>Independent control ↔ transport metrics</p><CandidateList candidates={control} />
       <p className="muted">No candidate means no tested pair met the agent’s criteria, not proof of independence. The signals are synthetic and related by construction; candidates may change or be deferred.</p>
     </>}
@@ -170,26 +219,39 @@ function ExperimentEvidence({ insights, error, checkedAt, inspect, available }: 
   </div>;
 }
 
-function LinkDetail({ link, data, lab }: { link: Link; data: Distributed; lab: LabState | null }) {
+function LinkDetail({ link, data, lab, busy, action }: { link: Link; data: Distributed; lab: LabState | null; busy: boolean; action: (path: string, value: object) => void }) {
   const status = linkStatus(link, data.scenario, data.observations, lab);
-  const domain = link.id === 'optical-fronthaul' ? 'optical' : link.id === 'microwave-backhaul' ? 'microwave' : null;
+  const domain = link.domain;
   const source = domain ? data.observations[domain] : null;
   const current = source?.ok ? source.data.current : null;
-  const path = link.id === 'fiber-backhaul' ? 'A' : link.id === 'microwave-backhaul' ? 'B' : null;
-  const measurement = path && lab ? lab.measurements[path] : null;
-  const showPath = measurement && lab && !lab.paused && lab.fresh && lab.revision === data.scenario.revision;
+  const values = current?.links?.[link.id];
+  const path = link.medium === 'fiber' ? 'A' : link.medium === 'microwave' ? 'B' : null;
+  const site = lab?.sites[link.site === 'site-2' ? 'site-2' : 'site-1'];
+  const anyTrial = !!lab && Object.values(lab.sites).some((item) => item.trial);
+  const measurement = path && site ? site.measurements[path] : null;
+  const showPath = measurement && lab && !lab.paused && site?.fresh && lab.revision === data.scenario.revision;
   return <div className="link-detail" aria-live="polite">
-    <strong>{link.id}</strong> · {status}{activeLink(link, lab) ? ' · active path' : path ? ' · standby path' : ''}
-    <p className="muted">{link.from} → {link.to}{link.role ? ` · ${link.role}` : ''}{link.medium ? ` · ${link.medium}` : ''}</p>
-    {link.id === 'site-interconnect' && <p>No link-specific measurement is modeled.</p>}
-    {showPath && <p>Path {path}: {measurement.available ? 'available' : 'unavailable'} · Loss {(measurement.loss * 100).toFixed(2)}% · RTT {measurement.delayMs.toFixed(1)} ms · Utilization {(measurement.utilization * 100).toFixed(1)}%</p>}
-    {domain && status !== 'unknown' && current && <p>{domain === 'optical'
-      ? `Received power: ${current.metrics.received_power_dbm.toFixed(1)} dBm`
-      : `Signal: ${current.metrics.signal_dbm.toFixed(1)} dBm · Capacity: ${current.metrics.capacity_mbps.toFixed(1)} Mbit/s`}
+    <strong>{linkName(link)}</strong> · {status}{activeLink(link, lab) ? ' · active' : path ? ' · standby' : ''}
+    <p className="muted">{link.site} · {link.from} → {link.to}{link.role ? ` · ${link.role}` : ''}{link.medium ? ` · ${link.medium}` : ''}</p>
+    {!domain && <p>No link-specific measurement is modeled.</p>}
+    {showPath && <p>{measurement.available ? `Available · Loss ${(measurement.loss * 100).toFixed(2)}% · RTT ${measurement.delayMs.toFixed(1)} ms · Utilization ${(measurement.utilization * 100).toFixed(1)}%` : 'Unavailable'}</p>}
+    {domain && status !== 'unknown' && current && values && <p>
+      {domain === 'optical' ? values.available === 0 ? 'Unavailable' : `Received power: ${values.received_power_dbm.toFixed(1)} dBm`
+        : `${values.available ? 'Available' : 'Unavailable'}${domain === 'microwave' ? ` · Signal: ${values.signal_dbm.toFixed(1)} dBm · Capacity: ${values.capacity_mbps.toFixed(1)} Mbit/s` : ''}${values.available ? ` · Loss ${(values.loss_ratio * 100).toFixed(2)}% · RTT ${values.delay_ms.toFixed(1)} ms · Utilization ${(values.utilization * 100).toFixed(1)}%` : ''}`}
       {' · '}Updated {new Date(current.at).toLocaleTimeString()}</p>}
     {domain && status === 'unknown' && <p>Domain telemetry is unavailable, stale, paused or waiting for the current scenario.
       {source && !source.ok && <> {source.error}</>}{source?.ok && source.data.status.error && <> {source.data.status.error}</>}</p>}
     {path && !showPath && <p>Path telemetry is unavailable or stale.</p>}
+    {domain && <div className="link-actions">
+      <p>Simulated condition: <strong>{lab?.scenario === 'normal' ? lab.faults[link.id] ?? 'healthy' : 'advanced scenario'}</strong></p>
+      <div className="workflow-actions">{(['degraded', 'unavailable', 'healthy'] as const).map((condition) =>
+        <button key={condition} className="secondary" disabled={!lab || busy || lab.paused || anyTrial || lab.scenario !== 'normal' ||
+          (lab.faults[link.id] ?? 'healthy') === condition} onClick={() => action('/api/link-condition', { id: link.id, condition })}>
+          {condition === 'degraded' ? 'Degrade' : condition === 'unavailable' ? 'Make unavailable' : 'Restore'}
+        </button>)}</div>
+      {lab?.scenario !== 'normal' && <p className="muted">Reset the advanced scenario before changing individual links.</p>}
+      {anyTrial && <p className="muted">Link changes are unavailable while a route trial is being verified.</p>}
+    </div>}
   </div>;
 }
 
@@ -204,6 +266,7 @@ function App() {
   const [localCandidates, setLocalCandidates] = useState<Candidate[] | null>(null);
   const [localError, setLocalError] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const distributedRequest = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -233,8 +296,10 @@ function App() {
 
   async function action(path: string, value?: object) {
     distributedRequest.current++;
+    setBusy(true);
     try { await post(path, value); setError(''); await Promise.all([refresh(), refreshDistributed()]); }
     catch (e) { setError(message(e)); }
+    finally { setBusy(false); }
   }
   async function inspectDistributed() {
     try { setInsights(await request<Insights>('/api/distributed-insights')); setInsightsAt(Date.now()); setInsightsError(''); }
@@ -246,54 +311,48 @@ function App() {
   }
 
   const link = distributed?.topology.links.find((item) => item.id === selected);
-  const grafana = new URL('http://127.0.0.1:3000/d/transport-lab/transport-telemetry');
-  if (link?.domain) grafana.searchParams.set('var-domain', link.domain);
+  const grafana = new URL(lab?.grafanaURL ?? 'http://127.0.0.1:3000/d/transport-lab/transport-telemetry');
+  const anyTrial = !!lab && Object.values(lab.sites).some((site) => site.trial);
 
   return <>
     <header><div><p className="eyebrow">SIMULATED NETWORK · LOCAL LAB</p><h1>Transport observability</h1>
-      <p>Inspect a link, try a route, and verify the outcome.</p></div><span className="badge">No real network changes</span></header>
+      <p>Inspect a link and watch automatic simulated routing.</p></div><span className="badge">No real network changes</span></header>
     <main>
       {error && <p className="error" role="alert">{error}</p>}
       <section className="panel controls">
-        <div><label htmlFor="scenario">Network scenario</label><select id="scenario" value={lab?.scenario ?? 'normal'} disabled={!lab || !!lab.trial || lab.paused} onChange={(e) => void action('/api/scenario', { scenario: e.target.value })}>
-          <option value="normal">Normal</option><option value="degraded">Fiber path A degraded</option>
-          <option value="backup-unavailable">Fiber degraded · microwave unavailable</option><option value="rollback">Fiber degraded · microwave fails after switch</option>
-          <option value="optical-fault">Optical fronthaul fault</option><option value="microwave-only-fault">Microwave fault</option>
-          <option value="ip-fault">IP fault on active path</option><option value="shared-fault">Varying microwave fault</option>
-        </select></div>
-        <button className="secondary" disabled={!lab} onClick={() => void action('/api/pause', { paused: !lab?.paused })}>{lab?.paused ? 'Resume telemetry' : 'Pause telemetry'}</button>
-        <button className="secondary" disabled={!lab || !!lab.trial} onClick={() => void action('/api/reset')}>Reset simulation</button>
+        <button className="secondary" disabled={!lab || busy} onClick={() => void action('/api/pause', { paused: !lab?.paused })}>{lab?.paused ? 'Resume telemetry' : 'Pause telemetry'}</button>
+        <button className="secondary" disabled={!lab || anyTrial || busy} onClick={() => void action('/api/reset')}>Reset simulation</button>
         <span className="muted" aria-live="polite">{lab ? lab.paused ? 'Telemetry paused' : lab.fresh ? 'Telemetry fresh' : 'Telemetry stale — actions blocked' : 'Waiting for telemetry'}</span>
       </section>
-      <section className="panel"><div className="section-head"><div><p className="eyebrow">TOPOLOGY</p><h2>Two simulated paths</h2></div><div>Active route: <strong>Path {lab?.route ?? '—'}</strong></div></div>
-        <div className="network"><div className="endpoint">Cell-site<br />gateway</div><div className="paths">
-          {(['A', 'B'] as const).map((id) => {
-            const m = lab?.measurements[id];
-            return <article key={id} className={`path${lab?.route === id ? ' active' : ''}`}><div className="path-head"><strong>PATH {id} · IP OVER {id === 'A' ? 'FIBER' : 'MICROWAVE'}</strong>
-              <span>{m ? m.available ? lab?.route === id ? 'ACTIVE' : 'STANDBY' : 'UNAVAILABLE' : 'WAITING'}</span></div>
-              {m && <div className="stats">Utilization {(m.utilization * 100).toFixed(1)}% · Loss {(m.loss * 100).toFixed(2)}% · RTT {m.delayMs.toFixed(1)} ms</div>}</article>;
-          })}
-        </div><div className="endpoint">Core<br />gateway</div></div>
-        <p className="muted">Switching backhaul does not replace optical fronthaul. An IP fault follows the active path and can cause a trial to roll back.</p>
-      </section>
+      <ServicePanel lab={lab} />
       <section className="panel"><p className="eyebrow">SHARED SIMULATION</p><h2>Geographic transport topology</h2>
         <p className="muted">Fictional locations near Helsinki, not actual sites. Lines are schematic, not real routes or distance models.</p>
-        <p className="muted map-note">The thick line is the active backhaul path. Green = healthy, orange = degraded (demo thresholds); dashed gray = unknown or unmeasured. Select a line or button for details.</p>
+        <p className="muted map-note">Select a line or button to inspect it and simulate a fault. Thick lines are the active backhauls at each site. Green = healthy, orange = degraded or unavailable; dashed gray = unknown or unmeasured.</p>
         {distributed && <MapView data={distributed} lab={lab} selected={selected} select={setSelected} />}
-        <p className="muted" role="status">{distributedError || (distributed && `Scenario: ${distributed.scenario.name} (revision ${distributed.scenario.revision})`)}</p>
+        <p className="muted" role="status">{distributedError || (distributed && `Telemetry revision ${distributed.scenario.revision}`)}</p>
         {distributed && <div className="link-buttons" aria-label="Select a topology link">{distributed.topology.links.map((item) =>
           <button key={item.id} className="secondary" aria-pressed={selected === item.id} onClick={() => setSelected(item.id)}>
-            {item.id} · {linkStatus(item, distributed.scenario, distributed.observations, lab)}{activeLink(item, lab) ? ' · ACTIVE' : ''}
+            {linkName(item)} · {linkStatus(item, distributed.scenario, distributed.observations, lab)}{activeLink(item, lab) ? ' · ACTIVE' : ''}
           </button>)}</div>}
-        {link && distributed ? <LinkDetail link={link} data={distributed} lab={lab} /> : <div className="link-detail">Select a link for details.</div>}
-        <p className="muted">Grafana requires a separate local port-forward; see the README.</p>
+        {link && distributed ? <LinkDetail link={link} data={distributed} lab={lab} busy={busy} action={(path, value) => void action(path, value)} /> : <div className="link-detail">Select a link for details and fault controls.</div>}
+        <p className="muted">Open Grafana at the configured address below. Local deployments need a Grafana port-forward.</p>
         <a href={grafana.toString()} target="_blank" rel="noopener noreferrer">Open telemetry graphs in Grafana</a>
       </section>
-      <WorkflowPanel lab={lab} action={(path, value) => void action(path, value)} />
-      <div className="grid"><section className="panel"><p className="eyebrow">DECISION SUPPORT</p><h2>Route recommendation</h2>
-        <p>{lab?.recommendation.reason}</p><button disabled={!lab?.recommendation.eligible} onClick={() => void action('/api/apply')}>Manual trial: try path {lab?.recommendation.to ?? (lab?.route === 'B' ? 'A' : 'B')}</button>
-        <p className="muted">This existing manual control does not wait for the workflow’s three detection samples. Rules—not discovery candidates—produce the recommendation. You approve the trial. Three samples are compared with the previous path; failure or timeout rolls back.</p>
-        <div aria-live="polite">{lab?.trial ? `Verifying: ${lab.trial.samples.length}/3 samples` : ''}</div>
+      {(['site-1', 'site-2'] as const).map((siteId) => {
+        const site = lab?.sites[siteId];
+        return <section className="panel" key={siteId}><div className="section-head"><div><p className="eyebrow">{siteId === 'site-1' ? 'SITE 1' : 'SITE 2'} ROUTING</p><h2>Backhaul routes</h2></div><div>Active: <strong>{site ? routeName(site.route) : '—'}</strong></div></div>
+        <div className="network"><div className="endpoint">Cell-site<br />gateway</div><div className="paths">
+          {(['A', 'B'] as const).map((id) => {
+            const m = site?.measurements[id];
+            return <article key={id} className={`path${site?.route === id ? ' active' : ''}`}><div className="path-head"><strong>{routeName(id).toUpperCase()}</strong>
+              <span>{m ? m.available ? site?.route === id ? 'ACTIVE' : 'STANDBY' : 'UNAVAILABLE' : 'WAITING'}</span></div>
+              {m?.available && <div className="stats">Utilization {(m.utilization * 100).toFixed(1)}% · Loss {(m.loss * 100).toFixed(2)}% · RTT {m.delayMs.toFixed(1)} ms</div>}</article>;
+          })}
+        </div><div className="endpoint">Core<br />gateway</div></div>
+        <p className="muted">Switching backhaul does not repair optical fronthaul.</p>
+      </section>})}
+      {(['site-1', 'site-2'] as const).map((siteId) => <WorkflowPanel key={siteId} lab={lab} siteId={siteId} />)}
+      <div className="grid"><section className="panel"><p className="eyebrow">DISCOVERY EXPERIMENT</p><h2>Transport relationships</h2>
         <ExperimentEvidence insights={insights} error={insightsError} checkedAt={insightsAt} inspect={() => void inspectDistributed()} available={!!distributed} />
       </section><section className="panel"><p className="eyebrow">DISCOVERY</p><h2>di-agent correlations</h2>
         <p className="muted">Separate node-local maps; candidates are associations, not proof of cause. Discovery may take several minutes.</p>
@@ -307,8 +366,13 @@ function App() {
           <button className="secondary" onClick={() => void inspectLocal()}>Inspect local bridge candidates</button>
           {localError && <p className="error" role="alert">{localError}</p>}{localCandidates && <CandidateList candidates={localCandidates} />}</>}
       </section></div>
+      <details className="panel"><summary>Advanced rollback demonstration</summary>
+        <p className="muted">This clears individual link faults and simulates a Site 1 fiber fault followed by a microwave failure after the automatic switch. Reset the simulation afterward.</p>
+        {lab?.route === 'B' && <p className="muted">Reset the simulation first to return to the fiber route.</p>}
+        <button className="secondary" disabled={!lab || busy || lab.paused || anyTrial || lab.route !== 'A'} onClick={() => void action('/api/scenario', { scenario: 'rollback' })}>Start rollback demonstration</button>
+      </details>
       <section className="panel"><p className="eyebrow">AUDIT TRAIL</p><h2>Recent events</h2><ol>{lab?.events.map((event, index) =>
-        <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleTimeString()} — {event.message}{event.observed && event.baseline
+        <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleTimeString()} — {event.site ? `${event.site === 'site-1' ? 'Site 1' : 'Site 2'}: ` : ''}{readable(event.message)}{event.observed && event.baseline
           ? ` (before: ${(event.baseline.loss * 100).toFixed(2)}%, ${event.baseline.delayMs.toFixed(1)} ms; after: ${(event.observed.loss * 100).toFixed(2)}%, ${event.observed.delayMs.toFixed(1)} ms)` : ''}</li>)}</ol></section>
     </main><footer>Independent educational simulation. Not Ericsson software, a 5G RAN, or a production controller.</footer>
   </>;

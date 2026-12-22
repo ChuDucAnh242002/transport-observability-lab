@@ -26,10 +26,31 @@ async function body(req) {
   return parsed;
 }
 
-export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null, foundry = null } = {}) {
+export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null, foundry = null,
+  publicOrigin = null, privateOrigin = null, grafanaURL = 'http://127.0.0.1:3000/d/transport-lab/transport-telemetry' } = {}) {
+  if (publicOrigin !== null) {
+    const url = new URL(publicOrigin);
+    if (url.protocol !== 'https:' || url.origin !== publicOrigin || url.username || url.password) {
+      throw new Error('LAB_PUBLIC_ORIGIN must be an HTTPS origin without a path or credentials');
+    }
+  }
+  if (privateOrigin !== null) {
+    const url = new URL(privateOrigin);
+    if (!publicOrigin || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
+        url.origin !== privateOrigin || url.username || url.password) {
+      throw new Error('LAB_PRIVATE_ORIGIN requires LAB_PUBLIC_ORIGIN and an HTTP 127.0.0.1 origin without a path or credentials');
+    }
+  }
+  const grafana = new URL(grafanaURL);
+  if (!['http:', 'https:'].includes(grafana.protocol) || grafana.username || grafana.password) {
+    throw new Error('GRAFANA_URL must be an HTTP(S) URL without credentials');
+  }
   let investigatingWithAI = false;
   function investigate() {
-    const workflow = lab.workflow;
+    for (const siteId of ['site-1', 'site-2']) investigateSite(siteId);
+  }
+  function investigateSite(siteId) {
+    const workflow = lab.site(siteId).workflow;
     if (workflow.count < 3 || workflow.discovery.state !== 'not-requested') return;
     const id = workflow.id;
     if (!distributedURLs) {
@@ -46,7 +67,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
           return [domain, { error: 'Invalid candidate response' }];
         }
         const relevant = result.data.candidates.filter((candidate) =>
-          /microwave|optical|ip_loss/i.test(`${candidate.FromID} ${candidate.ToID}`));
+          /microwave|optical|ip_loss|link_/i.test(`${candidate.FromID} ${candidate.ToID}`));
         return [domain, { candidates: relevant.slice(0, 10).map((candidate) => ({
           from: candidate.FromID, to: candidate.ToID, status: candidate.Status,
         })), total: relevant.length }];
@@ -57,7 +78,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
     });
   }
   const server = http.createServer(async (req, res) => {
-    res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; img-src 'self' https://tile.openstreetmap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader('content-security-policy', "default-src 'self'; connect-src 'self'; img-src 'self' https://tile.openstreetmap.org https://a.tile.opentopomap.org; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'");
     res.setHeader('x-content-type-options', 'nosniff');
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -76,7 +97,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
       } else if (req.method === 'GET' && url.pathname === '/api/state') {
         const state = lab.snapshot();
         investigate();
-        json(res, 200, { ...state, workflow: { ...state.workflow, discovery: lab.workflow.discovery }, ai: { enabled: !!foundry, busy: investigatingWithAI }, bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
+        json(res, 200, { ...state, grafanaURL: grafana.href, workflow: { ...state.workflow, discovery: lab.workflow.discovery }, ai: { enabled: !!foundry, busy: investigatingWithAI, privateOrigin }, bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
       } else if (req.method === 'GET' && url.pathname === '/api/insights') {
         if (!bridge) return json(res, 503, { error: 'di-agent bridge is disabled' });
         try {
@@ -103,27 +124,29 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         } catch (error) {
           json(res, 502, { error: `Domain service unavailable: ${error.message}` });
         }
-      } else if (req.method === 'POST' && ['/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss', '/api/workflow/ai-investigate'].includes(url.pathname)) {
+      } else if (req.method === 'POST' && ['/api/link-condition', '/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss', '/api/workflow/ai-investigate'].includes(url.pathname)) {
         const origin = req.headers.origin;
-        if ((origin && origin !== `http://${req.headers.host}`) || req.headers['sec-fetch-site'] === 'cross-site') {
+        if ((origin && origin !== (publicOrigin ?? `http://${req.headers.host}`) && origin !== privateOrigin) || req.headers['sec-fetch-site'] === 'cross-site') {
           return json(res, 403, { error: 'Cross-origin requests are not allowed' });
         }
         const input = await body(req);
         if (url.pathname === '/api/workflow/ai-investigate') {
           if (!foundry) return json(res, 503, { error: 'Azure Foundry is not configured.' });
           if (investigatingWithAI) return json(res, 409, { error: 'An AI investigation is already running.' });
-          const workflow = lab.snapshot().workflow;
-          if (workflow.id !== input.id || !workflow.evidence || !['blocked', 'awaiting-approval'].includes(workflow.status)) {
+          const siteId = input.site ?? 'site-1';
+          if (!['site-1', 'site-2'].includes(siteId)) return json(res, 400, { error: 'Unknown site' });
+          const workflow = lab.snapshot().sites[siteId].workflow;
+          if (workflow.id !== input.id || !workflow.evidence || !['blocked', 'verifying', 'completed', 'rolled-back'].includes(workflow.status)) {
             return json(res, 409, { error: 'Workflow evidence is no longer available; refresh and try again.' });
           }
           investigatingWithAI = true;
           try {
             const result = await foundry.investigate(workflow);
-            const current = lab.snapshot().workflow;
+            const current = lab.snapshot().sites[siteId].workflow;
             if (current.id !== workflow.id || current.status !== workflow.status || current.evidence?.at !== workflow.evidence.at) {
               return json(res, 409, { error: 'Workflow changed during the investigation; discard this result and refresh.' });
             }
-            return json(res, 200, { ...result, workflowId: workflow.id, evidenceAt: workflow.evidence.at });
+            return json(res, 200, { ...result, site: siteId, workflowId: workflow.id, evidenceAt: workflow.evidence.at });
           } catch (error) {
             return json(res, 502, { error: error.message });
           } finally {
@@ -137,11 +160,13 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
           return json(res, 200, { name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample });
         }
         if (url.pathname === '/api/scenario') lab.setScenario(input.scenario);
+        if (url.pathname === '/api/link-condition') lab.setLinkCondition(input.id, input.condition);
         if (url.pathname === '/api/pause') lab.setPaused(input.paused);
-        if (url.pathname === '/api/apply') lab.apply();
+        if (url.pathname === '/api/apply') lab.apply(input.site ?? 'site-1');
         if (url.pathname === '/api/reset') lab.reset();
-        if (url.pathname === '/api/workflow/approve') lab.workflow.approve(lab, input.id);
-        if (url.pathname === '/api/workflow/dismiss') lab.workflow.dismiss(lab, input.id);
+        if (['/api/workflow/approve', '/api/workflow/dismiss'].includes(url.pathname)) {
+          return json(res, 410, { error: 'Workflow decisions are automatic; operator approval is no longer used.' });
+        }
         json(res, 200, lab.snapshot());
       } else {
         json(res, 404, { error: 'Not found' });
@@ -165,7 +190,16 @@ async function main() {
   const distributedURLs = process.env.DISTRIBUTED_DOMAINS === '1' ? {
     optical: 'http://domain-optical:9091', microwave: 'http://domain-microwave:9091', ip: 'http://domain-ip:9091',
   } : null;
-  const server = createLabServer({ lab, bridge, domainURL, distributedURLs, foundry: foundryFromEnv() });
+  const foundryVariables = ['AZURE_FOUNDRY_ENDPOINT', 'AZURE_FOUNDRY_DEPLOYMENT', 'AZURE_FOUNDRY_API_KEY'];
+  const missingFoundryVariables = foundryVariables.filter((name) => !process.env[name]);
+  if (missingFoundryVariables.length) {
+    console.warn(`Azure Foundry unavailable: missing ${missingFoundryVariables.join(', ')}.`);
+  }
+  const server = createLabServer({ lab, bridge, domainURL, distributedURLs,
+    foundry: missingFoundryVariables.length ? null : foundryFromEnv(),
+    publicOrigin: process.env.LAB_PUBLIC_ORIGIN ?? null,
+    privateOrigin: process.env.LAB_PRIVATE_ORIGIN ?? null,
+    grafanaURL: process.env.GRAFANA_URL });
   const host = process.env.LAB_BIND === 'cluster' ? '0.0.0.0' : '127.0.0.1';
   server.listen(port, host, () => console.log(`Transport lab listening on ${host}:${port}`));
   const timer = setInterval(() => {

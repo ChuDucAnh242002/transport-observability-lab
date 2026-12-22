@@ -2,7 +2,7 @@ import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { AgentBridge } from './di-agent.mjs';
-import { DOMAIN_NAMES, SCENARIOS } from './distributed.mjs';
+import { DOMAIN_NAMES, SCENARIOS, linkMetricSpecs, topology } from './distributed.mjs';
 
 const definitions = {
   optical: { subject: 'link:optical-fronthaul', metrics: { received_power_dbm: ['optical_received_power_dbm', 'dBm', [-40, 0]] } },
@@ -26,6 +26,33 @@ export function samples(domain, metrics, node, at, revision = 0) {
     node_id: node, subject, metric_type, value: metrics[key], unit, range, timestamp_unix: timestamp,
     event_id: createHash('sha256').update(`distributed|${node}|${subject}|${metric_type}|${timestamp}|${revision}`).digest('hex').slice(0, 16),
   }));
+}
+
+function linkSamples(links, node, at, revision) {
+  const timestamp = Math.floor(at / 1000);
+  return Object.entries(links).flatMap(([id, metrics]) => Object.entries(metrics).map(([key, value]) => {
+    const [unit, range] = linkMetricSpecs[key];
+    const subject = `link:${id}`;
+    const metric_type = `link_${key}`;
+    return { node_id: node, subject, metric_type, value, unit, range, timestamp_unix: timestamp,
+      event_id: createHash('sha256').update(`distributed|${node}|${subject}|${metric_type}|${timestamp}|${revision}`).digest('hex').slice(0, 16) };
+  }));
+}
+
+function validLinks(domain, links) {
+  const expectedLinks = topology.links.filter((link) => link.domain === domain);
+  if (!links || typeof links !== 'object') return false;
+  return expectedLinks.every((link) => {
+    const values = links[link.id];
+    if (!values || typeof values !== 'object') return false;
+    const expected = domain === 'optical' ? ['available', 'received_power_dbm']
+      : [...(domain === 'microwave' ? ['signal_dbm', 'capacity_mbps'] : []), 'available',
+        ...(values.available === 1 ? ['utilization', 'loss_ratio', 'delay_ms'] : [])];
+    return (values.available === 0 || values.available === 1) &&
+      Object.keys(values).length === expected.length &&
+      expected.every((key) => Number.isFinite(values[key]) &&
+        values[key] >= linkMetricSpecs[key][1][0] && values[key] <= linkMetricSpecs[key][1][1]);
+  });
 }
 
 function metricsText(domain, node, pod, current, status, now) {
@@ -52,6 +79,16 @@ function metricsText(domain, node, pod, current, status, now) {
         `# TYPE transport_${metric} gauge`,
         `transport_${metric}{${labels}} ${current.metrics[key]}`);
     }
+    for (const [key, [unit]] of Object.entries(linkMetricSpecs)) {
+      const entries = Object.entries(current.links).filter(([, values]) => Object.hasOwn(values, key));
+      if (!entries.length) continue;
+      lines.push(`# HELP transport_link_${key} Synthetic per-link ${key} (${unit}).`,
+        `# TYPE transport_link_${key} gauge`);
+      for (const [id, values] of entries) {
+        const link = topology.links.find((item) => item.id === id);
+        lines.push(`transport_link_${key}{${labels},site="${escape(link.site)}",link="${escape(id)}"} ${values[key]}`);
+      }
+    }
   }
   return lines.join('\n') + '\n';
 }
@@ -77,17 +114,20 @@ export function createDistributedService({ domain, node, pod, agent, scenarioURL
       if (!sample || !Number.isFinite(sample.at) || clock() < sample.at || clock() - sample.at > 10000 ||
           sample.scenario?.name !== scenario.name || sample.scenario?.revision !== scenario.revision ||
           !['A', 'B'].includes(sample.route) || !metrics || expected.some((key) => !Number.isFinite(metrics[key])) ||
+          !validLinks(domain, sample.links) ||
           (domain === 'microwave' && (
-            (scenario.name === 'backup-unavailable'
+            (sample.links['microwave-backhaul'].available === 0
               ? Object.hasOwn(metrics, 'ip_loss_ratio') || Object.hasOwn(metrics, 'control_wave')
               : !Number.isFinite(metrics.ip_loss_ratio) || !Number.isFinite(metrics.control_wave))))) {
         throw new Error('Invalid or stale shared simulation sample');
       }
       if (current?.at === sample.at && current.scenario.revision === scenario.revision && status.state === 'connected') return;
       const { at } = sample;
+      const links = Object.fromEntries(topology.links.filter((link) => link.domain === domain)
+        .map((link) => [link.id, sample.links[link.id]]));
       current = { domain, node, pod, source: `domain-${domain}`, provenance: 'synthetic', at,
-        scenario: sample.scenario, route: sample.route, metrics };
-      for (const sample of samples(domain, metrics, node, at, scenario.revision)) {
+        scenario: sample.scenario, route: sample.route, metrics, links };
+      for (const sample of [...samples(domain, metrics, node, at, scenario.revision), ...linkSamples(links, node, at, scenario.revision)]) {
         await agent.request('/ingest-sample', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(sample),
         });
