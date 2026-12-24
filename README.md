@@ -392,3 +392,45 @@ The command fails on any failed execution or non-repeatable scenario. The
 baseline target is zero observed flaky cases, zero failed executions and
 identical traces for all eight scenarios. Thirty repeats provide a finite
 sample, not proof that flakiness is impossible or a test of concurrency/load.
+
+### Controlled Kubernetes configuration-state validation
+
+Run `npm run scenario:cloud-state -- /absolute/path/cloud-state-evidence.json`
+to execute an isolated integration scenario. The optional JSON output path must
+not already exist. Prerequisites are Docker, kind, kubectl, and a locally
+available agent image:
+`ghcr.io/chuducanh242002/di-agent:service-sla-visibility-20261218`.
+The existing image-building instructions above describe how to build that
+agent image. The test uses `kindest/node:v1.36.1` and builds a temporary,
+backend-only application image with `deploy/cloud-state.Dockerfile`.
+
+The runner creates a uniquely named disposable kind cluster with its own
+temporary kubeconfig. It does not use or change the current Kubernetes context,
+deploy the standard manifests, read production Secrets, mount host files into
+workload pods, expose public endpoints, or call Azure. The workloads are a
+synthetic dashboard producer and an IP collector with a real di-agent sidecar.
+It validates:
+
+1. **Healthy:** ConfigMap-selected `http://127.0.0.1:8080` permits publication;
+   the observation is fresh, publication reports success, and the real agent
+   contains ingested fiber-link properties.
+2. **Fault:** Change the ConfigMap to unused loopback port `18080` and roll out
+   the collector. Observations remain fresh, publication reports an explicit
+   failure, and the fresh agent sidecar has no ingested fiber-link properties.
+3. **Recovered:** Restore the original ConfigMap value and roll out again.
+   Fresh telemetry and agent publication recover in a new pod.
+
+Each phase verifies the URL actually loaded by the collector, not just the
+ConfigMap value. The report records configuration resource versions, Deployment
+revisions, pod identities, observation timestamps, metrics, agent state and the
+overall verdict, including failed phase evidence when available. Cleanup of the
+cluster, temporary application image and kubeconfig is attempted on all exit
+paths; cleanup errors also fail the command. This scenario uses pod replacement:
+in-memory status and agent data reset between phases; it does not demonstrate
+hot reload or preservation of agent history across restarts.
+
+The collector now accepts optional `DI_AGENT_URL`, defaulting to the existing
+`http://127.0.0.1:8080`. The existing HTTP-loopback-only validation is retained.
+The eight-profile transport coverage denominator is unchanged. This cloud test
+demonstrates controlled configuration failure/recovery, not a long-term
+publication success percentage, production availability, or customer validation.

@@ -169,7 +169,7 @@ export function createDistributedService({ domain, node, pod, agent, scenarioURL
 
 function main() {
   const { DOMAIN: domain, NODE_NAME: node, POD_UID: pod } = process.env;
-  const agent = new AgentBridge('http://127.0.0.1:8080', node);
+  const agent = new AgentBridge(process.env.DI_AGENT_URL ?? 'http://127.0.0.1:8080', node);
   const service = createDistributedService({
     domain, node, pod, agent, scenarioURL: 'http://dashboard:8787/api/domain-scenario',
   });
