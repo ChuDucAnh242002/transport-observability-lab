@@ -1,0 +1,37 @@
+{
+  "name": "Fictional uplink service remains healthy under varying normal load",
+  "scenarioId": "uplink-baseline",
+  "version": 2,
+  "provenance": "synthetic",
+  "site": "site-2",
+  "service": { "id": "uplink-heavy", "demandMbps": 60, "minThroughputMbps": 50 },
+  "intervalMs": 2000,
+  "trigger": null,
+  "activePath": { "route": "A", "link": "site-2-fiber-backhaul" },
+  "backupPath": { "route": "B", "link": "site-2-microwave-backhaul" },
+  "samples": [
+    {
+      "A": { "available": true, "utilization": 0.35, "lossRatio": 0.002, "delayMs": 17 },
+      "B": { "available": true, "capacityMbps": 115, "utilization": 0.24, "lossRatio": 0.003, "delayMs": 22 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.4, "lossRatio": 0.003, "delayMs": 19 },
+      "B": { "available": true, "capacityMbps": 112, "utilization": 0.28, "lossRatio": 0.004, "delayMs": 24 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.38, "lossRatio": 0.0025, "delayMs": 18 },
+      "B": { "available": true, "capacityMbps": 118, "utilization": 0.26, "lossRatio": 0.0035, "delayMs": 23 }
+    }
+  ],
+  "expected": {
+    "route": "A",
+    "routeBySample": ["A", "A", "A"],
+    "workflowStatus": "monitoring",
+    "workflowStatusBySample": ["monitoring", "monitoring", "monitoring"],
+    "verificationSamplesBySample": [0, 0, 0],
+    "serviceStatus": "meets-checks",
+    "serviceStatusBySample": ["meets-checks", "meets-checks", "meets-checks"],
+    "backupStatusBySample": ["meets-checks", "meets-checks", "meets-checks"],
+    "reasonContains": "Path A is healthy; monitoring."
+  }
+}

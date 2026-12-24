@@ -1,0 +1,50 @@
+{
+  "name": "Fictional two-site busy-hour backup",
+  "scenarioId": "uplink-busy-hour-capacity-blocked",
+  "version": 2,
+  "provenance": "synthetic",
+  "site": "site-2",
+  "service": {
+    "id": "uplink-heavy",
+    "demandMbps": 60,
+    "minThroughputMbps": 50
+  },
+  "intervalMs": 2000,
+  "trigger": {
+    "id": "site-2-fiber-backhaul",
+    "condition": "degraded"
+  },
+  "activePath": {
+    "route": "A",
+    "link": "site-2-fiber-backhaul"
+  },
+  "backupPath": {
+    "route": "B",
+    "link": "site-2-microwave-backhaul"
+  },
+  "samples": [
+    {
+      "A": { "available": true, "utilization": 0.4, "lossRatio": 0.04, "delayMs": 75 },
+      "B": { "available": true, "capacityMbps": 60, "utilization": 0.3, "lossRatio": 0.003, "delayMs": 22 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.42, "lossRatio": 0.041, "delayMs": 77 },
+      "B": { "available": true, "capacityMbps": 60, "utilization": 0.31, "lossRatio": 0.0035, "delayMs": 23 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.43, "lossRatio": 0.042, "delayMs": 79 },
+      "B": { "available": true, "capacityMbps": 60, "utilization": 0.32, "lossRatio": 0.004, "delayMs": 24 }
+    }
+  ],
+  "expected": {
+    "route": "A",
+    "routeBySample": ["A", "A", "A"],
+    "workflowStatus": "blocked",
+    "workflowStatusBySample": ["collecting", "collecting", "blocked"],
+    "verificationSamplesBySample": [0, 0, 0],
+    "serviceStatus": "violation",
+    "serviceStatusBySample": ["violation", "violation", "violation"],
+    "reasonContains": "Estimated throughput is below 50 Mbit/s.",
+    "initialBackupThroughputMbps": 41.87
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "targetCount": 8,
+  "scenarios": [
+    {
+      "id": "interactive-baseline",
+      "decisionCategory": "remain",
+      "service": "interactive",
+      "condition": "baseline",
+      "priority": "core",
+      "state": "implemented",
+      "fixture": "customer-interactive-baseline.json",
+      "provenance": "synthetic",
+      "reviewStatus": "not-reviewed",
+      "intent": "Confirm the interactive service stays healthy on its normal route."
+    },
+    {
+      "id": "interactive-busy-hour",
+      "decisionCategory": "remain",
+      "service": "interactive",
+      "condition": "service-boundary-load",
+      "priority": "core",
+      "state": "implemented",
+      "fixture": "customer-interactive-busy-hour.json",
+      "provenance": "synthetic",
+      "reviewStatus": "not-reviewed",
+      "intent": "Exercise changing load and RTT near the interactive service limits without an eligible route change."
+    },
+    {
+      "id": "interactive-failover-viable",
+      "decisionCategory": "switch-and-retain",
+      "service": "interactive",
+      "condition": "degraded-active-viable-backup",
+      "priority": "core",
+      "state": "implemented",
+      "fixture": "customer-interactive-failover.json",
+      "provenance": "synthetic",
+      "reviewStatus": "not-reviewed",
+      "intent": "Switch from impaired fiber to a microwave path that meets the interactive service checks."
+    },
+    {
+      "id": "interactive-failover-blocked",
+      "decisionCategory": "block",
+      "service": "interactive",
+      "condition": "degraded-active-service-ineligible-backup",
+      "priority": "core",
+      "state": "implemented",
+      "fixture": "customer-interactive-failover-blocked.json",
+      "provenance": "synthetic",
+      "reviewStatus": "not-reviewed",
+      "intent": "Block failover when the alternate path is link-healthy but violates the interactive service limits."
+    },
+    {
+      "id": "uplink-baseline",
+      "decisionCategory": "remain",
+      "service": "uplink-heavy",
+      "condition": "baseline",
+      "priority": "core",
+      "state": "implemented",
+      "fixture": "customer-uplink-baseline.json",
+      "provenance": "synthetic",
+      "reviewStatus": "not-reviewed",
+      "intent": "Confirm the uplink-heavy service meets its throughput and loss checks on its normal route."
+    },
+    {
+      "id": "uplink-busy-hour-capacity-blocked",
+      "decisionCategory": "block",
+      "service": "uplink-heavy",
+      "condition": "busy-hour-capacity-constrained-backup",
+      "priority": "core",
+      "state": "implemented",
+      "fixture": "customer-busy-hour.json",
+      "provenance": "synthetic",
+      "reviewStatus": "not-reviewed",
+      "intent": "Block failover when busy-hour demand leaves the backup below the uplink throughput requirement."
+    },
+    {
+      "id": "uplink-failover-viable",
+      "decisionCategory": "switch-and-retain",
+      "service": "uplink-heavy",
+      "condition": "degraded-active-viable-backup",
+      "priority": "core",
+      "state": "implemented",
+      "fixture": "customer-uplink-failover.json",
+      "provenance": "synthetic",
+      "reviewStatus": "not-reviewed",
+      "intent": "Fail over when the alternate path has enough capacity to preserve the uplink throughput requirement."
+    },
+    {
+      "id": "uplink-failover-capacity-drops",
+      "decisionCategory": "switch-and-rollback",
+      "service": "uplink-heavy",
+      "condition": "backup-degrades-during-verification",
+      "priority": "core",
+      "state": "implemented",
+      "fixture": "customer-uplink-capacity-drops.json",
+      "provenance": "synthetic",
+      "reviewStatus": "not-reviewed",
+      "intent": "Roll back when backup capacity falls below the service requirement during route verification."
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "name": "Fictional interactive service fiber impairment with viable microwave backup",
+  "scenarioId": "interactive-failover-viable",
+  "version": 2,
+  "provenance": "synthetic",
+  "site": "site-1",
+  "service": {
+    "id": "interactive",
+    "demandMbps": 15,
+    "minThroughputMbps": 10
+  },
+  "intervalMs": 2000,
+  "trigger": {
+    "id": "fiber-backhaul",
+    "condition": "degraded"
+  },
+  "activePath": {
+    "route": "A",
+    "link": "fiber-backhaul"
+  },
+  "backupPath": {
+    "route": "B",
+    "link": "microwave-backhaul"
+  },
+  "samples": [
+    {
+      "A": { "available": true, "utilization": 0.62, "lossRatio": 0.03, "delayMs": 66 },
+      "B": { "available": true, "capacityMbps": 120, "utilization": 0.25, "lossRatio": 0.006, "delayMs": 23 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.64, "lossRatio": 0.032, "delayMs": 69 },
+      "B": { "available": true, "capacityMbps": 118, "utilization": 0.27, "lossRatio": 0.007, "delayMs": 24 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.66, "lossRatio": 0.034, "delayMs": 72 },
+      "B": { "available": true, "capacityMbps": 122, "utilization": 0.28, "lossRatio": 0.0065, "delayMs": 25 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.65, "lossRatio": 0.033, "delayMs": 71 },
+      "B": { "available": true, "capacityMbps": 121, "utilization": 0.29, "lossRatio": 0.0075, "delayMs": 26 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.63, "lossRatio": 0.031, "delayMs": 68 },
+      "B": { "available": true, "capacityMbps": 119, "utilization": 0.26, "lossRatio": 0.006, "delayMs": 24 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.61, "lossRatio": 0.03, "delayMs": 66 },
+      "B": { "available": true, "capacityMbps": 120, "utilization": 0.24, "lossRatio": 0.005, "delayMs": 23 }
+    }
+  ],
+  "expected": {
+    "route": "B",
+    "routeBySample": ["A", "A", "B", "B", "B", "B"],
+    "workflowStatus": "completed",
+    "workflowStatusBySample": ["collecting", "collecting", "verifying", "verifying", "verifying", "completed"],
+    "verificationSamplesBySample": [0, 0, 0, 1, 2, 3],
+    "serviceStatus": "meets-checks",
+    "serviceStatusBySample": ["violation", "violation", "meets-checks", "meets-checks", "meets-checks", "meets-checks"],
+    "reasonContains": "Kept simulated route B"
+  }
+}

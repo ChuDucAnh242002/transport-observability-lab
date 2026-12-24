@@ -1,0 +1,37 @@
+{
+  "name": "Fictional interactive service rejects link-healthy backup with excessive RTT",
+  "scenarioId": "interactive-failover-blocked",
+  "version": 2,
+  "provenance": "synthetic",
+  "site": "site-1",
+  "service": { "id": "interactive", "demandMbps": 15, "minThroughputMbps": 10 },
+  "intervalMs": 2000,
+  "trigger": { "id": "fiber-backhaul", "condition": "degraded" },
+  "activePath": { "route": "A", "link": "fiber-backhaul" },
+  "backupPath": { "route": "B", "link": "microwave-backhaul" },
+  "samples": [
+    {
+      "A": { "available": true, "utilization": 0.6, "lossRatio": 0.03, "delayMs": 66 },
+      "B": { "available": true, "capacityMbps": 120, "utilization": 0.25, "lossRatio": 0.004, "delayMs": 31 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.62, "lossRatio": 0.032, "delayMs": 69 },
+      "B": { "available": true, "capacityMbps": 118, "utilization": 0.27, "lossRatio": 0.005, "delayMs": 33 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.64, "lossRatio": 0.034, "delayMs": 72 },
+      "B": { "available": true, "capacityMbps": 122, "utilization": 0.28, "lossRatio": 0.006, "delayMs": 32 }
+    }
+  ],
+  "expected": {
+    "route": "A",
+    "routeBySample": ["A", "A", "A"],
+    "workflowStatus": "blocked",
+    "workflowStatusBySample": ["collecting", "collecting", "blocked"],
+    "verificationSamplesBySample": [0, 0, 0],
+    "serviceStatus": "violation",
+    "serviceStatusBySample": ["violation", "violation", "violation"],
+    "backupStatusBySample": ["violation", "violation", "violation"],
+    "reasonContains": "RTT exceeds 30 ms."
+  }
+}

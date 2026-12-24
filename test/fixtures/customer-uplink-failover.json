@@ -1,0 +1,61 @@
+{
+  "name": "Fictional uplink service fiber impairment with capacity-sufficient microwave backup",
+  "scenarioId": "uplink-failover-viable",
+  "version": 2,
+  "provenance": "synthetic",
+  "site": "site-2",
+  "service": {
+    "id": "uplink-heavy",
+    "demandMbps": 60,
+    "minThroughputMbps": 50
+  },
+  "intervalMs": 2000,
+  "trigger": {
+    "id": "site-2-fiber-backhaul",
+    "condition": "degraded"
+  },
+  "activePath": {
+    "route": "A",
+    "link": "site-2-fiber-backhaul"
+  },
+  "backupPath": {
+    "route": "B",
+    "link": "site-2-microwave-backhaul"
+  },
+  "samples": [
+    {
+      "A": { "available": true, "utilization": 0.4, "lossRatio": 0.04, "delayMs": 75 },
+      "B": { "available": true, "capacityMbps": 95, "utilization": 0.25, "lossRatio": 0.004, "delayMs": 24 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.42, "lossRatio": 0.041, "delayMs": 77 },
+      "B": { "available": true, "capacityMbps": 92, "utilization": 0.28, "lossRatio": 0.005, "delayMs": 25 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.43, "lossRatio": 0.042, "delayMs": 79 },
+      "B": { "available": true, "capacityMbps": 100, "utilization": 0.3, "lossRatio": 0.006, "delayMs": 26 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.41, "lossRatio": 0.04, "delayMs": 76 },
+      "B": { "available": true, "capacityMbps": 98, "utilization": 0.32, "lossRatio": 0.005, "delayMs": 27 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.39, "lossRatio": 0.039, "delayMs": 74 },
+      "B": { "available": true, "capacityMbps": 96, "utilization": 0.29, "lossRatio": 0.0045, "delayMs": 24 }
+    },
+    {
+      "A": { "available": true, "utilization": 0.4, "lossRatio": 0.04, "delayMs": 75 },
+      "B": { "available": true, "capacityMbps": 94, "utilization": 0.26, "lossRatio": 0.004, "delayMs": 23 }
+    }
+  ],
+  "expected": {
+    "route": "B",
+    "routeBySample": ["A", "A", "B", "B", "B", "B"],
+    "workflowStatus": "completed",
+    "workflowStatusBySample": ["collecting", "collecting", "verifying", "verifying", "verifying", "completed"],
+    "verificationSamplesBySample": [0, 0, 0, 1, 2, 3],
+    "serviceStatus": "meets-checks",
+    "serviceStatusBySample": ["violation", "violation", "meets-checks", "meets-checks", "meets-checks", "meets-checks"],
+    "reasonContains": "Kept simulated route B"
+  }
+}
