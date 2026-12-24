@@ -9,7 +9,9 @@
   "scripts": {
     "start": "node src/server.mjs",
     "build": "tsc && vite build",
-    "test": "npm run build && node --test"
+    "test": "npm run build && node --test",
+    "scenario:coverage": "node --test test/dashboard-e2e.test.mjs",
+    "scenario:repeatability": "SCENARIO_REPEATABILITY=1 node --test --test-name-pattern='scenario catalog|customer scenario execution coverage|repeatability metrics' test/dashboard-e2e.test.mjs"
   },
   "dependencies": {
     "leaflet": "^1.9.4",

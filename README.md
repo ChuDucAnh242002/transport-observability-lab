@@ -309,3 +309,86 @@ Containerlab, Linux netem and permission to create network namespaces.
 Run `npm test` for the TypeScript build and Node.js tests. Main directories:
 `src/` (server and simulation), `frontend/` (UI), `deploy/` (standard
 Kubernetes stack), `deploy-oke/` (Oracle overlay), and `test/`.
+
+The versioned scenario catalog in `test/fixtures/scenario-catalog.json` defines
+eight required customer-like scenario slots across the interactive and
+uplink-heavy services. All eight have executable data packs covering a
+capacity-constrained busy-hour backup, baselines for both services, and
+successful failovers for both services, plus an interactive backup rejected for
+excessive RTT and an uplink trial rolled back after a temporary capacity drop.
+The latter checks that recovering capacity does not erase a failed verification
+sample or trigger an immediate retry. The interactive busy-hour profile crosses
+the service loss and RTT limits before recovering, without crossing link-level
+degradation thresholds: service-only violations do not trigger route changes.
+The dashboard tests load implemented cases from the catalog, validate
+fixture-to-scenario traceability, and report
+passing scenario coverage after executing all implemented cases, listing passing,
+failed and planned IDs separately. A scenario counts only after all of its
+assertions pass; a failed scenario lowers coverage and fails the command.
+Domain-reviewed coverage is reported separately. Run `npm run scenario:coverage` for
+the focused report; `npm test` includes the same tests. Each pack supplies
+time-varying path samples and expected route, workflow and per-sample service
+outcomes. Passing all eight means 100% of this catalog, not all possible network
+conditions or customer realism. Inputs are fictional synthetic fixtures, not
+customer data or production imports; they are not domain-reviewed yet. A separate scenario tests
+an opt-in Foundry investigation returning a mocked HTTP 503; it does not contact
+Azure. Estimated throughput is a modeled backhaul value, not a measured
+end-to-end SLA.
+
+### Failover and rollback decision correctness
+
+`npm run scenario:coverage` also reports decision correctness independently of
+scenario coverage. Each fixture specifies the expected route, workflow state
+and verification-sample count at every input sample. The catalog groups cases
+as remain (3), block (2), switch-and-retain (2), and switch-and-rollback (1).
+Correctness is cases matching the complete decision trace divided by evaluated
+cases, both overall and per category. A case with an observed decision mismatch
+is incorrect even if it aborts early; incomplete cases without a known mismatch
+are listed as not evaluated, never counted as correct. Planned cases remain
+outside the correctness denominator but inside the scenario coverage denominator.
+Other assertions, such as service outcomes, can fail scenario coverage even when
+the decision trace is correct.
+
+The test basis is the lab policy: collect three fresh degraded samples before an
+eligible switch, then verify three distinct post-switch samples before keeping
+or rolling back the trial. A failed service check in any verification sample
+requires rollback even if the backup recovers. Per-sample counts refer to the
+active trial, or to the recorded completed trial after keep/rollback. The tests
+also check that an active trial uses distinct post-switch timestamps.
+
+The report counts cases affected by premature switches, unnecessary switches,
+premature retentions, unsafe retained trials, missed eligible switches and
+missed rollbacks. Counts are per case, not per repeated observation; one case
+may have multiple error types. The acceptance target is 100% decision correctness,
+no unevaluated cases and zero decision errors within this synthetic catalog.
+These results do not estimate a production failure probability.
+
+### Repeatability and observed flaky-test rate
+
+Run `npm run scenario:repeatability` on Linux/macOS for a sequential baseline:
+30 executions per implemented catalog scenario (240 with the current eight).
+The command selects only catalog validation, metric checks and scenario
+executions; ordinary `npm test` and `npm run scenario:coverage` still run each
+scenario once. Every repetition loads the same fixture into a fresh simulator
+and HTTP server with a controlled clock, then waits for server cleanup before
+the next run. It does not use a shared cluster or call Azure.
+
+The report includes pass counts, the first failure run and the first divergent
+trace run per scenario. Node's test output retains each failing run's assertion
+details. All 30 runs are scheduled regardless of previous outcomes; failures
+are not retried until successful or removed from the results.
+
+- Observed flaky-scenario rate: scenarios with both passing and failing runs
+  divided by scenarios repeated. Consistently failing cases are not flaky.
+- Execution failure rate: failed executions divided by total executions.
+- Behavioral repeatability: scenarios with identical complete decision traces
+  in every run divided by scenarios repeated. Traces contain route, workflow,
+  active-trial state, verification count and service status, excluding ports and
+  wall-clock durations. Incomplete traces never qualify as repeatable.
+
+Pass/fail stability and trace stability are independent: a consistently failing
+case can still have identical complete traces, and passing runs can diverge.
+The command fails on any failed execution or non-repeatable scenario. The
+baseline target is zero observed flaky cases, zero failed executions and
+identical traces for all eight scenarios. Thirty repeats provide a finite
+sample, not proof that flakiness is impossible or a test of concurrency/load.

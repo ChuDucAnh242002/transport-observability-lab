@@ -1,11 +1,100 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFile, readdir } from 'node:fs/promises';
 import http from 'node:http';
 import { AgentBridge } from '../src/di-agent.mjs';
 import { createDistributedService } from '../src/distributed-service.mjs';
+import { foundryFromEnv } from '../src/foundry.mjs';
+import { serviceAssessments } from '../src/services.mjs';
 import { TransportLab } from '../src/simulator.mjs';
 import { createLabServer } from '../src/server.mjs';
+
+const scenarioCatalog = JSON.parse(await readFile(new URL('./fixtures/scenario-catalog.json', import.meta.url), 'utf8'));
+const implementedScenarios = scenarioCatalog.scenarios.filter((scenario) => scenario.state === 'implemented');
+const repeatabilityMode = process.env.SCENARIO_REPEATABILITY === '1';
+const scenarioRunCount = repeatabilityMode ? 30 : 1;
+const DECISION_CATEGORIES = ['remain', 'block', 'switch-and-retain', 'switch-and-rollback'];
+const DECISION_ERRORS = [
+  'premature-switches', 'unnecessary-switches', 'premature-retentions',
+  'unsafe-retained-trials', 'missed-eligible-switches', 'missed-rollbacks',
+];
+
+function evaluateDecision(actual, expected) {
+  const mismatches = Object.keys(expected).filter((key) => actual[key] !== expected[key]);
+  const errors = [];
+  if (actual.route !== expected.route) {
+    if (expected.workflow === 'collecting') errors.push('premature-switches');
+    if (['monitoring', 'blocked'].includes(expected.workflow)) errors.push('unnecessary-switches');
+    if (expected.workflow === 'verifying' && expected.verificationSamples === 0) errors.push('missed-eligible-switches');
+    if (expected.workflow === 'rolled-back') errors.push('missed-rollbacks');
+  }
+  if (actual.workflow === 'completed') {
+    if (expected.workflow === 'verifying') errors.push('premature-retentions');
+    if (expected.workflow === 'rolled-back') errors.push('unsafe-retained-trials');
+  }
+  return { mismatches, errors };
+}
+
+function summarizeRepeatability(runs) {
+  const passed = runs.filter((run) => run.passed).length;
+  const reference = runs.find((run) => run.complete);
+  const divergentIndex = reference ? runs.findIndex((run) =>
+    run.complete && JSON.stringify(run.trace) !== JSON.stringify(reference.trace)) : -1;
+  const failureIndex = runs.findIndex((run) => !run.passed);
+  return {
+    passed, failed: runs.length - passed,
+    flaky: passed > 0 && passed < runs.length,
+    repeatable: runs.length > 1 && runs.every((run) => run.complete) && divergentIndex === -1,
+    firstFailureRun: failureIndex === -1 ? null : failureIndex + 1,
+    firstDivergentRun: divergentIndex === -1 ? null : divergentIndex + 1,
+  };
+}
+
+test('repeatability metrics distinguish flaky failures, stable failures and trace divergence', () => {
+  const pass = { passed: true, complete: true, trace: [{ route: 'A', workflow: 'monitoring' }] };
+  const fail = { ...pass, passed: false };
+  assert.deepEqual(summarizeRepeatability([pass, pass]), {
+    passed: 2, failed: 0, flaky: false, repeatable: true, firstFailureRun: null, firstDivergentRun: null,
+  });
+  assert.deepEqual(summarizeRepeatability([fail, pass]), {
+    passed: 1, failed: 1, flaky: true, repeatable: true, firstFailureRun: 1, firstDivergentRun: null,
+  });
+  assert.deepEqual(summarizeRepeatability([fail, fail]), {
+    passed: 0, failed: 2, flaky: false, repeatable: true, firstFailureRun: 1, firstDivergentRun: null,
+  });
+  assert.deepEqual(summarizeRepeatability([pass, { ...pass, trace: [{ route: 'B', workflow: 'verifying' }] }]), {
+    passed: 2, failed: 0, flaky: false, repeatable: false, firstFailureRun: null, firstDivergentRun: 2,
+  });
+  assert.equal(summarizeRepeatability([{ ...fail, complete: false }, { ...fail, complete: false }]).repeatable, false);
+  assert.equal(summarizeRepeatability([pass]).repeatable, false);
+});
+
+test('decision evaluation detects unsafe actions and incorrect verification progress', () => {
+  const collecting = { route: 'A', workflow: 'collecting', trialActive: false, verificationSamples: 0 };
+  const verifying = { route: 'B', workflow: 'verifying', trialActive: true, verificationSamples: 0 };
+  const completed = { route: 'B', workflow: 'completed', trialActive: false, verificationSamples: 3 };
+  const cases = [
+    { actual: verifying, expected: collecting, errors: ['premature-switches'] },
+    { actual: verifying, expected: { ...collecting, workflow: 'monitoring' }, errors: ['unnecessary-switches'] },
+    { actual: collecting, expected: verifying, errors: ['missed-eligible-switches'] },
+    { actual: completed, expected: { ...verifying, verificationSamples: 1 }, errors: ['premature-retentions'] },
+    {
+      actual: completed, expected: { ...completed, route: 'A', workflow: 'rolled-back' },
+      errors: ['missed-rollbacks', 'unsafe-retained-trials'],
+    },
+    {
+      actual: { ...verifying, verificationSamples: 1 },
+      expected: { ...verifying, verificationSamples: 2 }, errors: [],
+    },
+  ];
+  for (const { actual, expected, errors } of cases) {
+    const evaluation = evaluateDecision(actual, expected);
+    assert.ok(evaluation.mismatches.length > 0);
+    assert.deepEqual(evaluation.errors, errors);
+  }
+  assert.deepEqual(evaluateDecision(collecting, collecting), { mismatches: [], errors: [] });
+});
 
 async function startDashboard(t, options = {}) {
   let now = 100000;
@@ -13,7 +102,9 @@ async function startDashboard(t, options = {}) {
   const server = createLabServer({ lab, ...options });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => server.close());
+  t.after(() => new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+  }));
 
   const base = `http://127.0.0.1:${server.address().port}`;
   const getState = async () => {
@@ -30,12 +121,153 @@ async function startDashboard(t, options = {}) {
     assert.equal(response.status, 200);
     return response.json();
   };
-  const nextSample = () => {
-    now += 2000;
+  const advanceClock = (ms = 2000) => {
+    now += ms;
+  };
+  const nextSample = (ms = 2000) => {
+    advanceClock(ms);
     lab.tick();
   };
-  return { base, getState, post, nextSample, clock: () => now };
+  return { base, getState, post, nextSample, advanceClock, clock: () => now, lab };
 }
+
+function validateCustomerPack(pack) {
+  assert.ok(typeof pack.name === 'string' && pack.name.trim(), 'customer pack needs a name');
+  assert.ok(typeof pack.scenarioId === 'string' && pack.scenarioId, 'customer pack needs a scenario ID');
+  assert.equal(pack.version, 2);
+  assert.equal(pack.provenance, 'synthetic');
+  assert.ok(['site-1', 'site-2'].includes(pack.site), 'invalid customer pack site');
+  assert.ok(['interactive', 'uplink-heavy'].includes(pack.service?.id), 'invalid customer pack service');
+  assert.equal(pack.site, pack.service.id === 'interactive' ? 'site-1' : 'site-2');
+  for (const key of ['demandMbps', 'minThroughputMbps']) {
+    assert.ok(Number.isFinite(pack.service[key]) && pack.service[key] > 0, `invalid service ${key}`);
+  }
+  assert.ok(Number.isInteger(pack.intervalMs) && pack.intervalMs > 0 && pack.intervalMs <= 6000, 'invalid sample interval');
+  assert.ok(Array.isArray(pack.samples) && pack.samples.length >= 3, 'customer pack needs at least three samples');
+  assert.equal(pack.activePath?.route, 'A');
+  assert.equal(pack.backupPath?.route, 'B');
+  for (const path of [pack.activePath, pack.backupPath]) {
+    assert.equal(path.link, `${pack.site === 'site-2' ? 'site-2-' : ''}${path.route === 'A' ? 'fiber' : 'microwave'}-backhaul`);
+  }
+  if (pack.trigger !== null) {
+    assert.deepEqual(pack.trigger, { id: pack.activePath.link, condition: 'degraded' });
+  }
+  for (const [index, sample] of pack.samples.entries()) {
+    for (const path of [pack.activePath, pack.backupPath]) {
+      const observation = sample[path.route];
+      assert.ok(observation && typeof observation === 'object', `sample ${index} is missing path ${path.route}`);
+      assert.equal(observation.available, true);
+      for (const key of ['utilization', 'lossRatio']) {
+        assert.ok(Number.isFinite(observation[key]) && observation[key] >= 0 && observation[key] <= 1,
+          `invalid sample ${index} ${path.link} ${key}`);
+      }
+      assert.ok(Number.isFinite(observation.delayMs) && observation.delayMs >= 0 && observation.delayMs <= 200,
+        `invalid sample ${index} ${path.link} delayMs`);
+    }
+    assert.ok(Number.isFinite(sample.B.capacityMbps) && sample.B.capacityMbps >= 0 && sample.B.capacityMbps <= 200,
+      `invalid sample ${index} backup capacity`);
+  }
+  assert.ok(pack.samples.some((sample, index) => index > 0 &&
+    JSON.stringify(sample) !== JSON.stringify(pack.samples[index - 1])), 'samples must vary over time');
+  assert.ok(['A', 'B'].includes(pack.expected?.route), 'invalid expected route');
+  assert.ok(['monitoring', 'blocked', 'completed', 'rolled-back'].includes(pack.expected.workflowStatus), 'invalid expected workflow status');
+  assert.ok(['meets-checks', 'violation', 'at-risk', 'unknown'].includes(pack.expected.serviceStatus), 'invalid expected service status');
+  assert.ok(typeof pack.expected.reasonContains === 'string' && pack.expected.reasonContains.trim(), 'missing expected reason');
+  assert.equal(pack.expected.routeBySample?.length, pack.samples.length, 'route expectations must match sample count');
+  assert.ok(pack.expected.routeBySample.every((route) => ['A', 'B'].includes(route)), 'invalid sample route');
+  assert.equal(pack.expected.routeBySample.at(-1), pack.expected.route, 'final route must match expected route');
+  assert.equal(pack.expected.serviceStatusBySample?.length, pack.samples.length,
+    'service expectations must match sample count');
+  assert.ok(pack.expected.serviceStatusBySample.every((status) =>
+    ['meets-checks', 'violation', 'at-risk', 'unknown'].includes(status)), 'invalid sample service status');
+  assert.equal(pack.expected.workflowStatusBySample?.length, pack.samples.length,
+    'workflow expectations must match sample count');
+  assert.ok(pack.expected.workflowStatusBySample.every((status) =>
+    ['monitoring', 'collecting', 'blocked', 'verifying', 'completed', 'rolled-back'].includes(status)),
+    'invalid sample workflow status');
+  assert.equal(pack.expected.workflowStatusBySample.at(-1), pack.expected.workflowStatus);
+  assert.equal(pack.expected.verificationSamplesBySample?.length, pack.samples.length,
+    'verification expectations must match sample count');
+  assert.ok(pack.expected.verificationSamplesBySample.every((count) =>
+    Number.isInteger(count) && count >= 0 && count <= 3), 'invalid verification sample count');
+  if (pack.expected.backupStatusBySample !== undefined) {
+    assert.equal(pack.expected.backupStatusBySample.length, pack.samples.length);
+    assert.ok(pack.expected.backupStatusBySample.every((status) =>
+      ['meets-checks', 'violation'].includes(status)), 'invalid sample backup status');
+  }
+  if (pack.expected.initialBackupThroughputMbps !== undefined) {
+    assert.ok(Number.isFinite(pack.expected.initialBackupThroughputMbps) && pack.expected.initialBackupThroughputMbps >= 0,
+      'invalid expected throughput');
+  }
+  return pack;
+}
+
+async function loadCustomerPack(filename = scenarioCatalog.scenarios
+  .find((scenario) => scenario.id === 'uplink-busy-hour-capacity-blocked').fixture) {
+  const data = await readFile(new URL(`./fixtures/${filename}`, import.meta.url), 'utf8');
+  return validateCustomerPack(JSON.parse(data));
+}
+
+function applyCustomerPack(lab, pack) {
+  const sample = lab.sample.bind(lab);
+  const startedAt = lab.clock();
+  lab.sample = (now) => {
+    sample(now);
+    const sampleIndex = Math.min(Math.floor((now - startedAt) / pack.intervalMs), pack.samples.length - 1);
+    const observations = pack.samples[sampleIndex];
+    for (const path of [pack.activePath, pack.backupPath]) {
+      const values = observations[path.route];
+      Object.assign(lab.site(pack.site).measurements[path.route], {
+        available: values.available, utilization: values.utilization, loss: values.lossRatio, delayMs: values.delayMs,
+      });
+      Object.assign(lab.domainSample.links[path.link], {
+        available: Number(values.available), utilization: values.utilization,
+        loss_ratio: values.lossRatio, delay_ms: values.delayMs,
+      });
+    }
+    lab.domainSample.links[pack.backupPath.link].capacity_mbps = observations.B.capacityMbps;
+  };
+}
+
+test('scenario catalog validates required profiles and traceability', async () => {
+  assert.equal(scenarioCatalog.version, 1);
+  assert.equal(scenarioCatalog.scenarios.length, scenarioCatalog.targetCount);
+  assert.equal(scenarioCatalog.targetCount, 8);
+
+  const ids = scenarioCatalog.scenarios.map((scenario) => scenario.id);
+  assert.equal(new Set(ids).size, ids.length, 'scenario IDs must be unique');
+  for (const scenario of scenarioCatalog.scenarios) {
+    assert.ok(DECISION_CATEGORIES.includes(scenario.decisionCategory), `invalid decision category for ${scenario.id}`);
+    assert.ok(['interactive', 'uplink-heavy'].includes(scenario.service), `invalid service for ${scenario.id}`);
+    assert.ok(typeof scenario.condition === 'string' && scenario.condition, `missing condition for ${scenario.id}`);
+    assert.ok(typeof scenario.intent === 'string' && scenario.intent, `missing intent for ${scenario.id}`);
+    assert.ok(['synthetic', 'customer-derived'].includes(scenario.provenance), `invalid provenance for ${scenario.id}`);
+    assert.ok(['not-reviewed', 'domain-reviewed', 'reference-validated'].includes(scenario.reviewStatus),
+      `invalid review status for ${scenario.id}`);
+    assert.ok(['planned', 'implemented'].includes(scenario.state), `invalid state for ${scenario.id}`);
+    assert.equal(scenario.state === 'implemented', typeof scenario.fixture === 'string',
+      `fixture/state mismatch for ${scenario.id}`);
+  }
+
+  const fixtures = scenarioCatalog.scenarios.filter((scenario) => scenario.fixture);
+  assert.equal(new Set(fixtures.map((scenario) => scenario.fixture)).size, fixtures.length,
+    'each fixture must map to exactly one scenario');
+  const fixtureFiles = (await readdir(new URL('./fixtures/', import.meta.url)))
+    .filter((filename) => filename.startsWith('customer-') && filename.endsWith('.json')).sort();
+  assert.deepEqual(fixtureFiles, fixtures.map((scenario) => scenario.fixture).sort(),
+    'fixture files must match implemented catalog scenarios');
+
+  for (const scenario of fixtures) {
+    const pack = await loadCustomerPack(scenario.fixture);
+    assert.equal(pack.scenarioId, scenario.id);
+    assert.equal(pack.service.id, scenario.service);
+    assert.equal(pack.provenance, scenario.provenance);
+    assert.equal(pack.expected.workflowStatus, {
+      remain: 'monitoring', block: 'blocked',
+      'switch-and-retain': 'completed', 'switch-and-rollback': 'rolled-back',
+    }[scenario.decisionCategory], `decision category must match expected outcome for ${scenario.id}`);
+  }
+});
 
 test('dashboard API carries a fiber fault through failover, recovery and return switch', async (t) => {
   const { base, getState, post, nextSample } = await startDashboard(t);
@@ -98,6 +330,395 @@ test('dashboard API carries a fiber fault through failover, recovery and return 
   assert.match(state.sites['site-1'].workflow.reason, /Kept simulated route A/);
 });
 
+test('dashboard ignores a one-sample fiber burst but switches after sustained impairment', async (t) => {
+  const { getState, post, nextSample } = await startDashboard(t);
+
+  let state = await post('/api/link-condition', { id: 'fiber-backhaul', condition: 'degraded' });
+  assert.equal(state.sites['site-1'].route, 'A');
+  assert.equal(state.sites['site-1'].workflow.status, 'collecting');
+  assert.equal(state.sites['site-1'].workflow.samples, 1);
+
+  state = await post('/api/link-condition', { id: 'fiber-backhaul', condition: 'healthy' });
+  assert.equal(state.sites['site-1'].route, 'A');
+  assert.equal(state.sites['site-1'].workflow.status, 'monitoring');
+  assert.equal(state.sites['site-1'].workflow.samples, 0);
+
+  nextSample();
+  nextSample();
+  state = await getState();
+  assert.equal(state.sites['site-1'].route, 'A');
+  assert.equal(state.sites['site-1'].workflow.status, 'monitoring');
+
+  state = await post('/api/link-condition', { id: 'fiber-backhaul', condition: 'degraded' });
+  assert.equal(state.sites['site-1'].route, 'A');
+  assert.equal(state.sites['site-1'].workflow.samples, 1);
+
+  nextSample();
+  state = await getState();
+  assert.equal(state.sites['site-1'].route, 'A');
+  assert.equal(state.sites['site-1'].workflow.samples, 2);
+
+  nextSample();
+  state = await getState();
+  assert.equal(state.sites['site-1'].route, 'B');
+  assert.equal(state.sites['site-1'].workflow.status, 'verifying');
+  assert.equal(state.sites['site-1'].workflow.samples, 3);
+  assert.equal(state.sites['site-1'].workflow.proposal.to, 'B');
+});
+
+test('dashboard keeps the active route through flapping and switches back only after sustained impairment', async (t) => {
+  const { getState, post, nextSample, advanceClock } = await startDashboard(t);
+
+  await post('/api/link-condition', { id: 'fiber-backhaul', condition: 'degraded' });
+  for (let sample = 0; sample < 5; sample++) nextSample();
+  let state = await getState();
+  assert.equal(state.sites['site-1'].route, 'B');
+  assert.equal(state.sites['site-1'].workflow.status, 'completed');
+
+  advanceClock();
+  state = await post('/api/link-condition', { id: 'fiber-backhaul', condition: 'healthy' });
+  for (let sample = 0; sample < 3; sample++) {
+    nextSample();
+    state = await getState();
+    assert.equal(state.sites['site-1'].route, 'B');
+    assert.equal(state.sites['site-1'].workflow.status, 'monitoring');
+  }
+
+  for (let burst = 0; burst < 2; burst++) {
+    advanceClock();
+    state = await post('/api/link-condition', { id: 'microwave-backhaul', condition: 'degraded' });
+    assert.equal(state.sites['site-1'].route, 'B');
+    assert.equal(state.sites['site-1'].workflow.status, 'collecting');
+    assert.equal(state.sites['site-1'].workflow.samples, 1);
+    assert.match(state.sites['site-1'].workflow.reason, /consecutive fresh degraded/);
+
+    nextSample();
+    state = await getState();
+    assert.equal(state.sites['site-1'].route, 'B');
+    assert.equal(state.sites['site-1'].workflow.samples, 2);
+
+    advanceClock();
+    state = await post('/api/link-condition', { id: 'microwave-backhaul', condition: 'healthy' });
+    assert.equal(state.sites['site-1'].route, 'B');
+    assert.equal(state.sites['site-1'].workflow.status, 'monitoring');
+    assert.equal(state.sites['site-1'].workflow.samples, 0);
+    assert.match(state.sites['site-1'].workflow.reason, /Path B is healthy/);
+  }
+
+  advanceClock();
+  state = await post('/api/link-condition', { id: 'microwave-backhaul', condition: 'degraded' });
+  assert.equal(state.sites['site-1'].workflow.samples, 1);
+  nextSample();
+  state = await getState();
+  assert.equal(state.sites['site-1'].route, 'B');
+  assert.equal(state.sites['site-1'].workflow.samples, 2);
+  nextSample();
+  state = await getState();
+  assert.equal(state.sites['site-1'].route, 'A');
+  assert.equal(state.sites['site-1'].workflow.status, 'verifying');
+  assert.deepEqual({ from: state.sites['site-1'].workflow.proposal.from, to: state.sites['site-1'].workflow.proposal.to }, { from: 'B', to: 'A' });
+
+  for (let sample = 0; sample < 3; sample++) {
+    nextSample();
+    state = await getState();
+    assert.equal(state.sites['site-1'].route, 'A');
+    assert.equal(state.sites['site-1'].workflow.status, sample === 2 ? 'completed' : 'verifying');
+  }
+  assert.match(state.sites['site-1'].workflow.reason, /Kept simulated route A/);
+
+  advanceClock();
+  state = await post('/api/link-condition', { id: 'microwave-backhaul', condition: 'healthy' });
+  for (let sample = 0; sample < 3; sample++) {
+    nextSample();
+    state = await getState();
+    assert.equal(state.sites['site-1'].route, 'A');
+    assert.equal(state.sites['site-1'].workflow.status, 'monitoring');
+  }
+  const switches = state.events.filter((event) => event.site === 'site-1' && event.message.startsWith('Applied simulated route'));
+  assert.equal(switches.length, 2);
+});
+
+test('customer pack rejects missing or invalid telemetry', async () => {
+  const pack = await loadCustomerPack();
+  const missing = structuredClone(pack);
+  delete missing.samples[0].B.capacityMbps;
+  assert.throws(() => validateCustomerPack(missing), /invalid sample 0 backup capacity/);
+  const invalid = structuredClone(pack);
+  invalid.samples[0].B.utilization = 1.1;
+  assert.throws(() => validateCustomerPack(invalid), /invalid sample 0 .* utilization/);
+  invalid.samples[0].B.utilization = pack.samples[0].B.utilization;
+  invalid.intervalMs = 0;
+  assert.throws(() => validateCustomerPack(invalid), /invalid sample interval/);
+  for (const [field, message] of [
+    ['routeBySample', /route expectations/],
+    ['workflowStatusBySample', /workflow expectations/],
+    ['verificationSamplesBySample', /verification expectations/],
+  ]) {
+    const incomplete = structuredClone(pack);
+    delete incomplete.expected[field];
+    assert.throws(() => validateCustomerPack(incomplete), message);
+  }
+});
+
+test('customer scenario execution coverage', async (coverage) => {
+  const passed = [];
+  const decisions = [];
+  const repetitions = new Map();
+  for (const scenario of implementedScenarios) {
+    const runs = [];
+    repetitions.set(scenario.id, runs);
+    for (let run = 1; run <= scenarioRunCount; run++) {
+      const execution = { passed: false, complete: false, trace: [] };
+      runs.push(execution);
+      const name = `customer scenario ${scenario.id} produces its expected service decision` +
+        (repeatabilityMode ? ` (run ${run}/${scenarioRunCount})` : '');
+      let executionContext;
+      await coverage.test(name, async (t) => {
+        executionContext = t;
+        const decision = { id: scenario.id, category: scenario.decisionCategory, complete: false, mismatches: [], errors: new Set() };
+        decisions.push(decision);
+        const pack = await loadCustomerPack(scenario.fixture);
+        assert.equal(pack.scenarioId, scenario.id);
+        const { lab, getState, post, nextSample } = await startDashboard(t);
+        applyCustomerPack(lab, pack);
+
+        let state;
+        if (pack.trigger) {
+          state = await post('/api/link-condition', pack.trigger);
+        } else {
+          lab.tick();
+          state = await getState();
+        }
+
+        for (let index = 0; index < pack.samples.length; index++) {
+          if (index > 0) {
+            nextSample(pack.intervalMs);
+            state = await getState();
+          }
+          const site = state.sites[pack.site];
+          const outcome = state.events.find((event) => event.site === pack.site && Object.hasOwn(event, 'samples'));
+          const actual = {
+            route: site.route, workflow: site.workflow.status, trialActive: site.trial !== null,
+            verificationSamples: site.trial ? site.trial.samples.length : outcome?.samples ?? 0,
+          };
+          execution.trace.push({
+            ...actual, serviceStatus: state.services.find((item) => item.id === pack.service.id)?.status,
+          });
+          execution.complete = index === pack.samples.length - 1;
+          const expected = {
+            route: pack.expected.routeBySample[index],
+            workflow: pack.expected.workflowStatusBySample[index],
+            trialActive: pack.expected.workflowStatusBySample[index] === 'verifying',
+            verificationSamples: pack.expected.verificationSamplesBySample[index],
+          };
+          const evaluation = evaluateDecision(actual, expected);
+          for (const field of evaluation.mismatches) {
+            decision.mismatches.push({ sample: index + 1, field, expected: expected[field], actual: actual[field] });
+          }
+          for (const error of evaluation.errors) decision.errors.add(error);
+          if (site.trial) {
+            const timestamps = site.trial.samples.map((sample) => sample.at);
+            if (new Set(timestamps).size !== timestamps.length || timestamps.some((at) => at <= site.trial.startedAt)) {
+              decision.mismatches.push({ sample: index + 1, field: 'distinct post-switch verification samples' });
+            }
+          }
+          decision.complete = index === pack.samples.length - 1;
+          const input = pack.samples[index];
+          for (const path of [pack.activePath, pack.backupPath]) {
+            const measurement = state.sites[pack.site].measurements[path.route];
+            assert.equal(measurement.at, state.domainSample.at);
+            assert.equal(measurement.loss, input[path.route].lossRatio);
+            assert.equal(measurement.delayMs, input[path.route].delayMs);
+            assert.equal(measurement.utilization, input[path.route].utilization);
+          }
+          const sampleService = state.services.find((item) => item.id === pack.service.id);
+          assert.equal(sampleService.status, pack.expected.serviceStatusBySample[index]);
+          if (pack.expected.backupStatusBySample) {
+            const backup = state.sites[pack.site].measurements.B;
+            assert.ok(backup.available && backup.loss < 0.02 && backup.delayMs < 50 && backup.utilization < 0.85,
+              'backup must remain link-healthy so service policy determines the outcome');
+            const [backupService] = serviceAssessments(lab, lab.clock(),
+              (measurement, now) => measurement && now >= measurement.at && now - measurement.at <= 6000,
+              pack.site, 'B');
+            assert.equal(backupService.status, pack.expected.backupStatusBySample[index]);
+          }
+        }
+
+        assert.deepEqual(decision.mismatches, [], 'route, workflow and verification decisions must match every sample');
+        const workflow = state.sites[pack.site].workflow;
+        const service = state.services.find((item) => item.id === pack.service.id);
+        assert.ok(service);
+        assert.equal(service.demandMbps, pack.service.demandMbps);
+        assert.equal(service.minThroughputMbps, pack.service.minThroughputMbps);
+        assert.equal(service.status, pack.expected.serviceStatus);
+        assert.equal(workflow.status, pack.expected.workflowStatus);
+        assert.ok(workflow.reason.includes(pack.expected.reasonContains));
+
+        const [backupService] = serviceAssessments(lab, lab.clock(),
+          (measurement, now) => measurement && now >= measurement.at && now - measurement.at <= 6000,
+          pack.site, pack.backupPath.route);
+        if (pack.expected.initialBackupThroughputMbps !== undefined) {
+          const initial = pack.samples[0].B;
+          const estimatedThroughput = Math.min(pack.service.demandMbps, initial.capacityMbps * (1 - initial.utilization)) *
+            (1 - initial.lossRatio);
+          assert.equal(Math.round(estimatedThroughput * 100) / 100, pack.expected.initialBackupThroughputMbps);
+          assert.ok(backupService.path.throughputMbps < pack.service.minThroughputMbps);
+          assert.equal(backupService.status, 'violation');
+        }
+        assert.equal(state.domainSample.links[pack.backupPath.link].capacity_mbps, pack.samples.at(-1).B.capacityMbps);
+      });
+      execution.passed = executionContext?.passed === true;
+      if (execution.passed) passed.push(scenario.id);
+    }
+  }
+  if (repeatabilityMode) {
+    assert.ok(implementedScenarios.length > 0, 'repeatability requires implemented scenarios');
+    const summaries = [...repetitions].map(([id, runs]) => ({ id, ...summarizeRepeatability(runs) }));
+    const total = summaries.reduce((sum, summary) => sum + summary.passed + summary.failed, 0);
+    const failures = summaries.reduce((sum, summary) => sum + summary.failed, 0);
+    const flaky = summaries.filter((summary) => summary.flaky).length;
+    const repeatable = summaries.filter((summary) => summary.repeatable).length;
+    for (const summary of summaries) {
+      coverage.diagnostic(`${summary.id}: ${summary.passed}/${scenarioRunCount} passed; ` +
+        `first failure run: ${summary.firstFailureRun ?? 'none'}; ` +
+        `first divergent trace run: ${summary.firstDivergentRun ?? 'none'}; ` +
+        `identical complete traces: ${summary.repeatable ? 'yes' : 'no'}`);
+    }
+    coverage.diagnostic(`Observed flaky-scenario rate: ${flaky}/${summaries.length} (${flaky / summaries.length * 100}%).`);
+    coverage.diagnostic(`Execution failure rate: ${failures}/${total} (${failures / total * 100}%).`);
+    coverage.diagnostic(`Behavioral repeatability: ${repeatable}/${summaries.length} (${repeatable / summaries.length * 100}%).`);
+    assert.equal(total, implementedScenarios.length * scenarioRunCount, 'every planned execution must run');
+    assert.equal(failures, 0, 'all failures are retained; failing runs must not be retried away');
+    assert.equal(repeatable, summaries.length, 'all runs must produce identical complete decision traces');
+    return;
+  }
+  const failed = implementedScenarios.filter((scenario) => !passed.includes(scenario.id)).map((scenario) => scenario.id);
+  const planned = scenarioCatalog.scenarios.filter((scenario) => scenario.state === 'planned').map((scenario) => scenario.id);
+  const reviewed = scenarioCatalog.scenarios.filter((scenario) =>
+    ['domain-reviewed', 'reference-validated'].includes(scenario.reviewStatus)).length;
+  coverage.diagnostic(`Passing customer scenario coverage: ${passed.length}/${scenarioCatalog.targetCount} ` +
+    `(${passed.length / scenarioCatalog.targetCount * 100}%).`);
+  coverage.diagnostic(`Passing: ${passed.join(', ') || 'none'}`);
+  coverage.diagnostic(`Failed: ${failed.join(', ') || 'none'}`);
+  coverage.diagnostic(`Planned: ${planned.join(', ') || 'none'}`);
+  coverage.diagnostic(`Domain-reviewed/reference-validated: ${reviewed}/${scenarioCatalog.targetCount}.`);
+  const evaluated = decisions.filter((decision) => decision.complete || decision.mismatches.length > 0);
+  const correct = evaluated.filter((decision) => decision.complete && decision.mismatches.length === 0);
+  const ratio = (count, total) => `${count}/${total} (${total ? `${count / total * 100}%` : 'not evaluated'})`;
+  coverage.diagnostic(`Decision correctness: ${ratio(correct.length, evaluated.length)}.`);
+  coverage.diagnostic(`Incorrect decision cases: ${evaluated.filter((decision) => decision.mismatches.length > 0)
+    .map((decision) => decision.id).join(', ') || 'none'}`);
+  for (const category of DECISION_CATEGORIES) {
+    coverage.diagnostic(`Decision ${category}: ${ratio(correct.filter((decision) => decision.category === category).length,
+      evaluated.filter((decision) => decision.category === category).length)}.`);
+  }
+  coverage.diagnostic(`Decision cases not evaluated: ${implementedScenarios
+    .filter((scenario) => !evaluated.some((decision) => decision.id === scenario.id)).map((scenario) => scenario.id).join(', ') || 'none'}`);
+  for (const error of DECISION_ERRORS) {
+    coverage.diagnostic(`${error} (affected cases): ${decisions.filter((decision) => decision.errors.has(error)).length}`);
+  }
+});
+
+test('busy-hour route decision survives a simulated Foundry outage', async (t) => {
+  const pack = await loadCustomerPack();
+  const requests = [];
+  const foundry = foundryFromEnv({
+    AZURE_FOUNDRY_ENDPOINT: 'https://example.openai.azure.com',
+    AZURE_FOUNDRY_DEPLOYMENT: 'test-model',
+    AZURE_FOUNDRY_API_KEY: 'test-key',
+  }, async (url, options) => {
+    requests.push({ url, body: JSON.parse(options.body) });
+    return new Response('', { status: 503 });
+  });
+  const { base, lab, getState, post, nextSample } = await startDashboard(t, { foundry });
+  applyCustomerPack(lab, pack);
+
+  await post('/api/link-condition', pack.trigger);
+  for (let count = 1; count < pack.samples.length; count++) nextSample(pack.intervalMs);
+  const before = await getState();
+  const workflow = before.sites[pack.site].workflow;
+  assert.equal(before.ai.enabled, true);
+  assert.equal(requests.length, 0);
+  assert.equal(before.sites[pack.site].route, pack.expected.route);
+  assert.equal(workflow.status, pack.expected.workflowStatus);
+  assert.ok(workflow.reason.includes(pack.expected.reasonContains));
+  assert.ok(workflow.evidence);
+  assert.equal(before.sites['site-1'].route, 'A');
+  assert.equal(before.services.find((service) => service.site === 'site-1').status, 'meets-checks');
+
+  const response = await fetch(`${base}/api/workflow/ai-investigate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ site: pack.site, id: workflow.id }),
+  });
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /HTTP 503/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, 'https://example.openai.azure.com/openai/v1/chat/completions');
+  assert.match(requests[0].body.messages.find((message) => message.role === 'user').content, /site-2/);
+
+  const after = await getState();
+  assert.equal(after.ai.busy, false);
+  for (const site of ['site-1', 'site-2']) {
+    assert.equal(after.sites[site].route, before.sites[site].route);
+    assert.equal(after.sites[site].workflow.status, before.sites[site].workflow.status);
+  }
+  assert.equal(after.sites[pack.site].workflow.id, workflow.id);
+  assert.equal(after.sites[pack.site].workflow.reason, workflow.reason);
+  assert.deepEqual(after.sites[pack.site].workflow.evidence, workflow.evidence);
+  assert.deepEqual(after.services, before.services);
+});
+
+test('microwave impairment follows its carried IP path without affecting the other site', async (t) => {
+  const { getState, post, nextSample } = await startDashboard(t);
+
+  await post('/api/link-condition', { id: 'fiber-backhaul', condition: 'degraded' });
+  for (let sample = 0; sample < 5; sample++) nextSample();
+  let state = await getState();
+  assert.equal(state.sites['site-1'].route, 'B');
+  assert.equal(state.sites['site-1'].workflow.status, 'completed');
+  assert.equal(state.services[0].status, 'meets-checks');
+
+  state = await post('/api/scenario', { scenario: 'microwave-only-fault' });
+  const microwave = state.domainSample.links['microwave-backhaul'];
+  assert.ok(microwave.capacity_mbps < 100);
+  assert.ok(microwave.loss_ratio >= 0.02);
+  assert.equal(microwave.loss_ratio, state.sites['site-1'].measurements.B.loss);
+  assert.equal(state.domainSample.metrics.microwave.ip_loss_ratio, microwave.loss_ratio);
+  assert.equal(state.domainSample.metrics.ip.loss_ratio, microwave.loss_ratio);
+  assert.equal(state.services[0].links[2], 'microwave-backhaul');
+  assert.equal(state.services[0].status, 'violation');
+  assert.equal(state.sites['site-1'].workflow.samples, 1);
+  assert.equal(state.sites['site-2'].route, 'A');
+  assert.equal(state.sites['site-2'].workflow.status, 'monitoring');
+  assert.equal(state.services[1].status, 'meets-checks');
+  assert.ok(state.sites['site-2'].measurements.A.loss < 0.02);
+  assert.ok(state.sites['site-2'].measurements.B.loss < 0.02);
+
+  nextSample();
+  state = await getState();
+  assert.equal(state.sites['site-1'].route, 'B');
+  assert.equal(state.sites['site-1'].workflow.samples, 2);
+
+  nextSample();
+  state = await getState();
+  assert.equal(state.sites['site-1'].route, 'A');
+  assert.equal(state.sites['site-1'].workflow.status, 'verifying');
+  assert.equal(state.domainSample.metrics.ip.loss_ratio, state.sites['site-1'].measurements.A.loss);
+  assert.equal(state.domainSample.metrics.microwave.ip_loss_ratio, state.sites['site-1'].measurements.B.loss);
+  assert.equal(state.services[0].links[2], 'fiber-backhaul');
+  assert.equal(state.sites['site-2'].route, 'A');
+  assert.equal(state.services[1].status, 'meets-checks');
+
+  for (let sample = 0; sample < 3; sample++) nextSample();
+  state = await getState();
+  assert.equal(state.sites['site-1'].route, 'A');
+  assert.equal(state.sites['site-1'].workflow.status, 'completed');
+  assert.equal(state.services[0].status, 'meets-checks');
+  assert.equal(state.sites['site-2'].route, 'A');
+  assert.equal(state.services[1].status, 'meets-checks');
+});
+
 test('dashboard blocks a route switch when the microwave backup is unavailable', async (t) => {
   const { getState, post, nextSample } = await startDashboard(t);
 
@@ -120,6 +741,65 @@ test('dashboard blocks a route switch when the microwave backup is unavailable',
   assert.equal(state.sites['site-1'].route, 'A');
   assert.equal(state.sites['site-1'].workflow.status, 'blocked');
 });
+
+for (const quality of ['stale', 'missing']) {
+  test(`dashboard blocks ${quality} backup telemetry and restarts detection after recovery`, async (t) => {
+    const { lab, getState, post, nextSample } = await startDashboard(t);
+    const sample = lab.sample.bind(lab);
+    let impaired = true;
+    lab.sample = (now) => {
+      sample(now);
+      if (impaired && quality === 'stale') lab.site2.measurements.B.at = now - 6001;
+      if (impaired && quality === 'missing') delete lab.site2.measurements.B;
+    };
+
+    let state = await post('/api/link-condition', { id: 'site-2-fiber-backhaul', condition: 'degraded' });
+    for (let sample = 0; sample < 3; sample++) {
+      nextSample();
+      state = await getState();
+      const site = state.sites['site-2'];
+      assert.equal(site.route, 'A');
+      assert.equal(site.fresh, false);
+      assert.equal(site.workflow.status, 'blocked');
+      assert.equal(site.workflow.samples, 0);
+      assert.match(site.workflow.reason, /stale or missing/);
+      assert.equal(site.measurements.A.at, state.domainSample.at);
+      if (quality === 'stale') assert.equal(state.domainSample.at - site.measurements.B.at, 6001);
+      else assert.equal(site.measurements.B, undefined);
+      assert.equal(state.services[1].status, 'violation');
+      assert.equal(state.sites['site-1'].fresh, true);
+      assert.equal(state.sites['site-1'].workflow.status, 'monitoring');
+      assert.equal(state.services[0].status, 'meets-checks');
+    }
+
+    impaired = false;
+    nextSample();
+    state = await getState();
+    assert.equal(state.sites['site-2'].fresh, true);
+    assert.equal(state.sites['site-2'].route, 'A');
+    assert.equal(state.sites['site-2'].workflow.status, 'collecting');
+    assert.equal(state.sites['site-2'].workflow.samples, 1);
+    state = await getState();
+    assert.equal(state.sites['site-2'].workflow.samples, 1);
+
+    nextSample();
+    state = await getState();
+    assert.equal(state.sites['site-2'].route, 'A');
+    assert.equal(state.sites['site-2'].workflow.samples, 2);
+    nextSample();
+    state = await getState();
+    assert.equal(state.sites['site-2'].route, 'B');
+    assert.equal(state.sites['site-2'].workflow.status, 'verifying');
+    assert.equal(state.sites['site-1'].route, 'A');
+
+    for (let sample = 0; sample < 3; sample++) nextSample();
+    state = await getState();
+    assert.equal(state.sites['site-2'].route, 'B');
+    assert.equal(state.sites['site-2'].workflow.status, 'completed');
+    assert.equal(state.services[1].status, 'meets-checks');
+    assert.equal(state.services[0].status, 'meets-checks');
+  });
+}
 
 test('dashboard reports a fronthaul-only service violation without switching backhaul', async (t) => {
   const { getState, post, nextSample } = await startDashboard(t);
