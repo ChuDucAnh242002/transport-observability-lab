@@ -349,6 +349,25 @@ python -m robot --outputdir .robot-results robot
 The test uses the local simulator and synthetic data; it does not deploy the
 distributed Kubernetes lab or contact real network equipment.
 
+### Jenkins pipeline
+
+The repository's `Jenkinsfile` runs `npm ci`, the build and Node.js tests, and
+the Robot acceptance cases sequentially. Jenkins archives Robot's `output.xml`,
+`log.html`, and `report.html` when available, including after a failing test.
+Builds of the same job do not run concurrently, and time out after 30 minutes.
+
+Create a Pipeline job using **Pipeline script from SCM** and select this
+repository and the branch containing the `Jenkinsfile`. The Jenkins worker needs
+Git, Node.js 22.19 or newer, npm, Python 3 with `venv` and pip, and access to
+the configured package registries. The first run installs the declared Node and
+Robot dependencies in its workspace. No Kubernetes cluster or Foundry
+credentials are required. Run only trusted changes on this worker; do not make
+privileged agents or credentials available to untrusted pull requests.
+
+The Robot cases still use their own local simulator. Kubernetes and packet-lab
+tests are separate, resource-intensive workflows and are not run by this
+pipeline.
+
 ## Development
 
 Run `npm test` for the TypeScript build and Node.js tests. Main directories:
