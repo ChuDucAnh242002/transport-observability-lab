@@ -316,6 +316,39 @@ separate from `npm test`, creates network namespaces, and requires appropriate
 permissions. It uses actual packets and measurements in a synthetic lab, not
 production network data or customer equipment.
 
+### Robot Framework acceptance cases
+
+This case exercises the running dashboard API and its automatic workflow. It
+degrades the active fiber path, checks that the route stays on A while three
+fresh degraded samples are collected, then verifies that the healthy microwave
+backup is selected and retained only after three passing verification samples.
+It also checks the interactive service's modeled policy and leaves the server
+isolated to the test process.
+
+The second case replays the synthetic interactive-service blocked-backup
+fixture in a test-only dashboard server. It checks that a link-healthy backup
+with RTT above the service's 30 ms limit is rejected, and that no route trial
+starts even after two further fresh samples. This fixture is injected into the
+simulator because the normal dashboard controls cannot set that RTT directly.
+
+The third case replays an uplink-service fixture in which backup capacity drops
+during verification and then recovers. It checks that the failed sample causes
+rollback after three verification samples and that the recovered backup does
+not trigger an immediate retry while the original path remains degraded.
+
+After installing the Node dependencies, run:
+
+```sh
+npm run build
+python3 -m venv .venv-robot
+. .venv-robot/bin/activate
+python -m pip install -r robot/requirements.txt
+python -m robot --outputdir .robot-results robot
+```
+
+The test uses the local simulator and synthetic data; it does not deploy the
+distributed Kubernetes lab or contact real network equipment.
+
 ## Development
 
 Run `npm test` for the TypeScript build and Node.js tests. Main directories:
