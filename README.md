@@ -402,6 +402,45 @@ The Robot cases still use their own local simulator. Kubernetes and packet-lab
 tests are separate, resource-intensive workflows and are not run by this
 pipeline.
 
+### Jenkins integration pipeline
+
+`Jenkinsfile.integration` is a separate, manually triggered pipeline. It
+installs the locked Node dependencies, then runs the 30-run scenario
+repeatability baseline, the disposable kind configuration-failure/recovery
+scenario, and the existing Containerlab packet experiment. Failures in one
+check mark that stage and the build failed without preventing the other checks
+from running; an abort or timeout stops the build. If preparation fails, later
+stages are skipped. Missing prerequisites fail the affected stage, not a
+success-shaped skip.
+
+Create a separate **Pipeline script from SCM** job, select the branch
+containing `Jenkinsfile.integration`, and set the script path to that file.
+No schedule is configured. The pipeline requires a dedicated trusted Linux
+worker labeled `transport-integration` with Git, Bash, Node.js 22.19 or newer,
+npm, Docker, kind, kubectl and Containerlab. Docker and Containerlab require
+permissions to create containers and network namespaces. Before running,
+make these images available on the worker:
+
+- `ghcr.io/chuducanh242002/di-agent:service-sla-visibility-20261218`
+- `transport-observability-lab:network` (built from `network-lab/Dockerfile`)
+- `kindest/node:v1.36.1` (used by kind)
+
+The worker also needs access to the Node package registry and the base images
+required by the cloud-state Docker build. Run only trusted repository changes:
+Docker and namespace access are privileged, and this job must not run
+untrusted pull requests or use production clusters or credentials. The cloud
+test creates its own kind cluster and kubeconfig. The packet lab uses fixed
+container and network names and refuses an existing lab directory or management
+network; run it only on a dedicated host with no other packet lab using those
+names or its configured subnet.
+
+Jenkins archives per-stage logs and the cloud-state JSON report when produced,
+including on failure. Each build uses a fresh evidence directory; the last ten
+builds are retained by the job. The cloud-state report may be absent if failure
+occurs before the runner writes it. An interrupted or forcibly terminated build
+can leave test resources behind, so inspect the build log and dedicated worker
+before retrying. This job does not run the experimental multi-vendor scenario.
+
 ### Shared library example
 
 `vars/transportNodeChecks.groovy` defines a reusable `transportNodeChecks()`

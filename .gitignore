@@ -3,6 +3,7 @@ dist/
 __pycache__/
 .venv-robot/
 .robot-results/
+.integration-results/
 .env
 /foundry.env
 /secrets/

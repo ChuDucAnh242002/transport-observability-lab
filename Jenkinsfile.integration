@@ -1,0 +1,92 @@
+pipeline {
+    agent { label 'transport-integration' }
+
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 90, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
+
+    stages {
+        stage('Prepare') {
+            steps {
+                script {
+                    env.EVIDENCE_DIR = sh(
+                        script: '''
+                            set -eu
+                            mkdir -p .integration-results
+                            mktemp -d ".integration-results/build-${BUILD_NUMBER}-XXXXXX"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+                }
+                sh '''
+                    bash -e -o pipefail -c \
+                        'npm ci 2>&1 | tee "$EVIDENCE_DIR/install.log"'
+                '''
+            }
+        }
+
+        stage('Scenario repeatability') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE', catchInterruptions: false) {
+                    sh '''
+                        bash -e -o pipefail -c \
+                            'npm run scenario:repeatability 2>&1 | tee "$EVIDENCE_DIR/repeatability.log"'
+                    '''
+                }
+            }
+        }
+
+        stage('Kubernetes configuration recovery') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE', catchInterruptions: false) {
+                    sh '''
+                        bash -e -o pipefail -c \
+                            'npm run scenario:cloud-state -- "$WORKSPACE/$EVIDENCE_DIR/cloud-state.json" 2>&1 | tee "$EVIDENCE_DIR/cloud-state.log"'
+                    '''
+                }
+            }
+        }
+
+        stage('Packet lab integration') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE', catchInterruptions: false) {
+                    sh '''
+                        bash -e -o pipefail -c '
+                            {
+                                if ! command -v containerlab >/dev/null; then
+                                    echo "Containerlab is not installed on this worker." >&2
+                                    exit 1
+                                fi
+                                docker image inspect transport-observability-lab:network >/dev/null
+                                if [ -e network-lab/clab-transportobs ]; then
+                                    echo "Existing packet-lab directory; refusing to alter it." >&2
+                                    exit 1
+                                fi
+                                networks=$(docker network ls --format "{{.Name}}")
+                                if printf "%s\\n" "$networks" | grep -Fxq transportobs-mgmt; then
+                                    echo "Existing packet-lab management network; refusing to alter it." >&2
+                                    exit 1
+                                fi
+                                npm run network-lab:integration
+                            } 2>&1 | tee "$EVIDENCE_DIR/packet-lab.log"
+                        '
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                if (env.EVIDENCE_DIR) {
+                    archiveArtifacts artifacts: "${env.EVIDENCE_DIR}/*", allowEmptyArchive: false
+                } else {
+                    echo 'Evidence directory was not created; no integration artifacts to archive.'
+                }
+            }
+        }
+    }
+}
