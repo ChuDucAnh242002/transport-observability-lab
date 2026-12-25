@@ -370,6 +370,27 @@ The Robot cases still use their own local simulator. Kubernetes and packet-lab
 tests are separate, resource-intensive workflows and are not run by this
 pipeline.
 
+### Shared library example
+
+`vars/transportNodeChecks.groovy` defines a reusable `transportNodeChecks()`
+step that installs the Node dependencies and runs `npm test`.
+`Jenkinsfile.shared-library` demonstrates it in a separate Pipeline job; it
+does not replace the main `Jenkinsfile` or run the Robot acceptance cases.
+
+Create a second Pipeline job using **Pipeline script from SCM**, select this
+repository and the `test/robot-healthy-backup-path` branch, and set the script
+path to `Jenkinsfile.shared-library`. The pipeline loads `transport-ci` at
+runtime directly from the same Git repository and branch using Jenkins'
+`library` step and Git SCM plugin, without changing global library settings.
+If you use a different repository or branch, update the library identifier and
+remote in the example as well as the job's SCM configuration.
+
+This example uses a mutable branch for learning: its library revision can
+change independently of the checked-out application revision. For a stable
+shared pipeline, review changes and use a controlled library version.
+The library is sandboxed but can run shell commands as the Jenkins worker, so
+use only trusted repository changes and protect access to that worker.
+
 ## Development
 
 Run `npm test` for the TypeScript build and Node.js tests. Main directories:

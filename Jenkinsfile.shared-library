@@ -1,0 +1,26 @@
+pipeline {
+    agent { label 'cashflow-agent' }
+
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+    }
+
+    stages {
+        stage('Load shared library') {
+            steps {
+                library identifier: 'transport-ci@test/robot-healthy-backup-path',
+                    retriever: modernSCM([
+                        $class: 'GitSCMSource',
+                        remote: 'https://github.com/ChuDucAnh242002/transport-observability-lab.git'
+                    ])
+            }
+        }
+
+        stage('Node checks') {
+            steps {
+                transportNodeChecks()
+            }
+        }
+    }
+}
