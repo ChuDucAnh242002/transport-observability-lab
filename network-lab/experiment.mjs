@@ -10,6 +10,11 @@ const CORE = 'clab-transportobs-core';
 const LABEL = 'transport-observability-lab';
 const OWNER = 'isolated-network-demo';
 const DESTINATION = '10.77.0.2';
+const PATHS = {
+  A: { iface: 'eth1', gateway: '10.77.1.2' },
+  B: { iface: 'eth2', gateway: '10.77.2.2' },
+};
+const SCENARIOS = ['healthy', 'failover', 'rollback'];
 
 export async function docker(args, { ping = false } = {}) {
   try {
@@ -40,16 +45,16 @@ export async function assertOwned(run = docker) {
   }
 }
 
-async function site(...args) {
-  return docker(['exec', SITE, ...args]);
+async function site(run, ...args) {
+  return run(['exec', SITE, ...args]);
 }
 
-async function ping(address) {
-  return parsePing(await docker(['exec', SITE, 'ping', '-n', '-c', '20', '-i', '0.1', '-W', '1', address], { ping: true }));
+async function ping(run) {
+  return parsePing(await run(['exec', SITE, 'ping', '-n', '-c', '20', '-i', '0.1', '-W', '1', DESTINATION], { ping: true }));
 }
 
-async function route() {
-  const output = await site('ip', '-4', 'route', 'show', `${DESTINATION}/32`);
+async function route(run) {
+  const output = await site(run, 'ip', '-4', 'route', 'show', `${DESTINATION}/32`);
   const match = output.trim().match(/^10\.77\.0\.2(?:\/32)? via (10\.77\.[12]\.2) dev (eth[12])(?:\s|$)/);
   if (!match || (match[1] === '10.77.1.2') !== (match[2] === 'eth1')) {
     throw new Error(`Unexpected destination route: ${output.trim() || '(missing)'}`);
@@ -57,11 +62,20 @@ async function route() {
   return match[2] === 'eth1' ? 'A' : 'B';
 }
 
-async function setRoute(path) {
-  const iface = path === 'A' ? 'eth1' : 'eth2';
-  const gateway = path === 'A' ? '10.77.1.2' : '10.77.2.2';
-  await site('ip', 'route', 'replace', `${DESTINATION}/32`, 'via', gateway, 'dev', iface);
-  if (await route() !== path) throw new Error(`Route did not change to ${path}`);
+async function setRoute(run, path) {
+  const { iface, gateway } = PATHS[path];
+  await site(run, 'ip', 'route', 'replace', `${DESTINATION}/32`, 'via', gateway, 'dev', iface);
+  if (await route(run) !== path) throw new Error(`Route did not change to ${path}`);
+}
+
+async function resetFaults(run) {
+  for (const { iface } of Object.values(PATHS)) {
+    await site(run, 'tc', 'qdisc', 'replace', 'dev', iface, 'root', 'pfifo');
+  }
+}
+
+async function impair(run, path) {
+  await site(run, 'tc', 'qdisc', 'replace', 'dev', PATHS[path].iface, 'root', 'netem', 'delay', '100ms', 'loss', '50%');
 }
 
 export function assess(baseline, backup) {
@@ -86,43 +100,66 @@ export async function publishProbe(agent, nodeId, path, probe, at = Date.now()) 
   }
 }
 
-export async function runExperiment({ failAfterSwitch = false, agent = null, nodeId = '' } = {}) {
-  await assertOwned();
-  if (await route() !== 'A') throw new Error('Expected the dedicated destination route to start on A; restore it first.');
-  const baseline = await ping(DESTINATION);
-  if (agent) await publishProbe(agent, nodeId, 'A', baseline);
-  const backup = await ping('10.77.2.2');
-  if (agent) await publishProbe(agent, nodeId, 'B', backup);
-  const recommendation = assess(baseline, backup);
-  console.log(JSON.stringify({ baseline, backup, recommendation }, null, 2));
-  if (!recommendation.eligible) throw new Error('No safe route trial: ' + recommendation.reason);
-  await assertOwned();
-  if (await route() !== 'A') throw new Error('Test route changed during probing; refusing the trial.');
-  let switched = false;
-  let kept = false;
-  let observed;
+export async function runExperiment({ scenario = 'failover', agent = null, nodeId = '', run = docker } = {}) {
+  if (!SCENARIOS.includes(scenario)) throw new Error(`Unknown scenario "${scenario}". Choose ${SCENARIOS.join(', ')}.`);
+  await assertOwned(run);
+  if (await route(run) !== 'A') throw new Error('Expected the dedicated destination route to start on A; restore it first.');
+
   try {
-    switched = true;
-    await setRoute('B');
-    if (failAfterSwitch) await site('tc', 'qdisc', 'replace', 'dev', 'eth2', 'root', 'netem', 'delay', '100ms', 'loss', '50%');
-    observed = await ping(DESTINATION);
-    kept = observed.rttMs !== null && observed.loss < baseline.loss && observed.rttMs < baseline.rttMs;
-    console.log(JSON.stringify({ route: 'B', observed, verdict: kept ? 'keep' : 'rollback' }, null, 2));
+    await resetFaults(run);
+    if (scenario !== 'healthy') await impair(run, 'A');
+
+    const baseline = await ping(run);
+    if (agent) await publishProbe(agent, nodeId, 'A', baseline);
+
+    await setRoute(run, 'B');
+    const backup = await ping(run);
+    if (agent) await publishProbe(agent, nodeId, 'B', backup);
+    await setRoute(run, 'A');
+
+    const recommendation = assess(baseline, backup);
+    if (scenario === 'healthy') {
+      if (recommendation.eligible) throw new Error('Healthy scenario unexpectedly recommended a route change.');
+      return { scenario, baseline, backup, recommendation, verdict: 'remain', routeAfterDecision: await route(run) };
+    }
+    if (!recommendation.eligible) throw new Error('No safe route trial: ' + recommendation.reason);
+
+    await setRoute(run, 'B');
+    if (scenario === 'rollback') await impair(run, 'B');
+    const observed = await ping(run);
+    const kept = observed.rttMs !== null && observed.loss < baseline.loss && observed.rttMs < baseline.rttMs;
+    if (kept) {
+      if (scenario === 'rollback') throw new Error('Rollback scenario unexpectedly kept the impaired backup.');
+    } else {
+      await setRoute(run, 'A');
+      if (scenario === 'failover') throw new Error('Failover scenario failed verification and rolled back.');
+    }
+    if (agent) await publishProbe(agent, nodeId, 'B', observed);
+    return {
+      scenario, baseline, backup, recommendation, observed,
+      verdict: kept ? 'keep' : 'rollback',
+      routeAfterDecision: await route(run),
+    };
   } finally {
-    if (switched && !kept) {
-      await setRoute('A');
-      console.log('Restored the dedicated destination route to A.');
+    await assertOwned(run);
+    try {
+      await resetFaults(run);
+    } finally {
+      await setRoute(run, 'A');
     }
   }
-  if (agent) await publishProbe(agent, nodeId, 'B', observed);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
-  if (args.some((arg) => arg !== '--fail-after-switch') || args.length > 1) {
-    console.error('Usage: node network-lab/experiment.mjs [--fail-after-switch]');
+  const scenarioArgs = args.filter((arg) => arg.startsWith('--scenario='));
+  const hasLegacyRollback = args.includes('--fail-after-switch');
+  if (args.length > 1 || (args.length === 1 && !scenarioArgs.length && !hasLegacyRollback) ||
+      scenarioArgs.length > 1 || (scenarioArgs.length && hasLegacyRollback)) {
+    console.error('Usage: node network-lab/experiment.mjs [--scenario=healthy|failover|rollback]');
     process.exitCode = 2;
   } else {
+    const scenario = hasLegacyRollback ? 'rollback' : scenarioArgs[0]?.split('=')[1] ?? 'failover';
     const url = process.env.PACKET_AGENT_URL;
     const nodeId = process.env.PACKET_AGENT_NODE_ID;
     if (!!url !== !!nodeId) {
@@ -135,10 +172,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       } catch (error) {
         console.error(error.message); process.exitCode = 2;
       }
-      if (!process.exitCode) runExperiment({ failAfterSwitch: args.length === 1, agent, nodeId }).catch((error) => {
-        console.error(`Experiment failed: ${error.message}`);
-        process.exitCode = 1;
-      });
+      if (!process.exitCode) runExperiment({ scenario, agent, nodeId })
+        .then((result) => console.log(JSON.stringify(result, null, 2)))
+        .catch((error) => {
+          console.error(`Experiment failed: ${error.message}`);
+          process.exitCode = 1;
+        });
     }
   }
 }

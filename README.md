@@ -304,6 +304,18 @@ does not feed the dashboard automatically. Read `network-lab/experiment.mjs`
 and `network-lab/transport.clab.yml` before deploying it; it needs Docker,
 Containerlab, Linux netem and permission to create network namespaces.
 
+Run `npm run network-lab:integration` on a trusted Linux host with Docker and
+Containerlab installed to execute the real-network integration test. It deploys
+the repository's isolated topology, probes the same core destination through
+both paths, and checks healthy, failover, and rollback scenarios using
+controlled `tc netem` delay and packet loss. It verifies the route and probes
+again after every scenario to confirm injected faults are removed and Path A
+is restored; Containerlab then destroys the topology. The command refuses to
+start if its expected site container already exists. This test is intentionally
+separate from `npm test`, creates network namespaces, and requires appropriate
+permissions. It uses actual packets and measurements in a synthetic lab, not
+production network data or customer equipment.
+
 ## Development
 
 Run `npm test` for the TypeScript build and Node.js tests. Main directories:
