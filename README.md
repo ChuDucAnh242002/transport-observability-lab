@@ -412,12 +412,17 @@ fixture-to-scenario traceability, and report
 passing scenario coverage after executing all implemented cases, listing passing,
 failed and planned IDs separately. A scenario counts only after all of its
 assertions pass; a failed scenario lowers coverage and fails the command.
-Domain-reviewed coverage is reported separately. Run `npm run scenario:coverage` for
+The catalog records synthetic data lineage and a SHA-256 checksum for each
+fixture. Domain-review records require a reviewer, date, evidence reference and
+the exact reviewed fixture checksum; changing a reviewed fixture invalidates
+that review until it is recorded again. Review procedure and criteria are in
+[`test/fixtures/README.md`](test/fixtures/README.md). Run `npm run scenario:coverage` for
 the focused report; `npm test` includes the same tests. Each pack supplies
 time-varying path samples and expected route, workflow and per-sample service
 outcomes. Passing all eight means 100% of this catalog, not all possible network
 conditions or customer realism. Inputs are fictional synthetic fixtures, not
-customer data or production imports; they are not domain-reviewed yet. A separate scenario tests
+customer data or production imports; all eight are currently marked not reviewed.
+A separate scenario tests
 an opt-in Foundry investigation returning a mocked HTTP 503; it does not contact
 Azure. Estimated throughput is a modeled backhaul value, not a measured
 end-to-end SLA.

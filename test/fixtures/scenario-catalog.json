@@ -1,6 +1,13 @@
 {
-  "version": 1,
+  "version": 2,
   "targetCount": 8,
+  "dataLineage": {
+    "provenance": "synthetic",
+    "method": "hand-authored fixed fixture samples",
+    "customerDataIncluded": false,
+    "calibration": "none",
+    "limitations": "Illustrative inputs; not calibrated against customer or production measurements."
+  },
   "scenarios": [
     {
       "id": "interactive-baseline",
@@ -11,7 +18,14 @@
       "state": "implemented",
       "fixture": "customer-interactive-baseline.json",
       "provenance": "synthetic",
-      "reviewStatus": "not-reviewed",
+      "fixtureSha256": "5dc5cbfa0a26ccbd2ea27b0fde7aa0df37818a193641c80298bc2800caf94d0e",
+      "review": {
+        "status": "not-reviewed",
+        "reviewedBy": null,
+        "reviewedAt": null,
+        "evidence": [],
+        "reviewedFixtureSha256": null
+      },
       "intent": "Confirm the interactive service stays healthy on its normal route."
     },
     {
@@ -23,7 +37,14 @@
       "state": "implemented",
       "fixture": "customer-interactive-busy-hour.json",
       "provenance": "synthetic",
-      "reviewStatus": "not-reviewed",
+      "fixtureSha256": "2fba976d4f02ac42aed6e72fef2e05a0817c29414586aa1de8aaf33dc4f806d9",
+      "review": {
+        "status": "not-reviewed",
+        "reviewedBy": null,
+        "reviewedAt": null,
+        "evidence": [],
+        "reviewedFixtureSha256": null
+      },
       "intent": "Exercise changing load and RTT near the interactive service limits without an eligible route change."
     },
     {
@@ -35,7 +56,14 @@
       "state": "implemented",
       "fixture": "customer-interactive-failover.json",
       "provenance": "synthetic",
-      "reviewStatus": "not-reviewed",
+      "fixtureSha256": "f86e97c9e43325a8522383c16e36b686c7ba1832a30f07d3d8e654b07aa6ecb5",
+      "review": {
+        "status": "not-reviewed",
+        "reviewedBy": null,
+        "reviewedAt": null,
+        "evidence": [],
+        "reviewedFixtureSha256": null
+      },
       "intent": "Switch from impaired fiber to a microwave path that meets the interactive service checks."
     },
     {
@@ -47,7 +75,14 @@
       "state": "implemented",
       "fixture": "customer-interactive-failover-blocked.json",
       "provenance": "synthetic",
-      "reviewStatus": "not-reviewed",
+      "fixtureSha256": "60516a5c4809edc913aed81aefe88182077a7c8e773c6ff748272362894faef5",
+      "review": {
+        "status": "not-reviewed",
+        "reviewedBy": null,
+        "reviewedAt": null,
+        "evidence": [],
+        "reviewedFixtureSha256": null
+      },
       "intent": "Block failover when the alternate path is link-healthy but violates the interactive service limits."
     },
     {
@@ -59,7 +94,14 @@
       "state": "implemented",
       "fixture": "customer-uplink-baseline.json",
       "provenance": "synthetic",
-      "reviewStatus": "not-reviewed",
+      "fixtureSha256": "deb649b7a79e4c58e6bfc3a90da8e7717ce1b6b59f23d375f5818763ce4c74a9",
+      "review": {
+        "status": "not-reviewed",
+        "reviewedBy": null,
+        "reviewedAt": null,
+        "evidence": [],
+        "reviewedFixtureSha256": null
+      },
       "intent": "Confirm the uplink-heavy service meets its throughput and loss checks on its normal route."
     },
     {
@@ -71,7 +113,14 @@
       "state": "implemented",
       "fixture": "customer-busy-hour.json",
       "provenance": "synthetic",
-      "reviewStatus": "not-reviewed",
+      "fixtureSha256": "c5ba2998537ace0b65d62d333582f516161a94428833c8d82e939e3ee3e4c4db",
+      "review": {
+        "status": "not-reviewed",
+        "reviewedBy": null,
+        "reviewedAt": null,
+        "evidence": [],
+        "reviewedFixtureSha256": null
+      },
       "intent": "Block failover when busy-hour demand leaves the backup below the uplink throughput requirement."
     },
     {
@@ -83,7 +132,14 @@
       "state": "implemented",
       "fixture": "customer-uplink-failover.json",
       "provenance": "synthetic",
-      "reviewStatus": "not-reviewed",
+      "fixtureSha256": "d98d3e5f33b6e50bced0ff7e38871e224a911f7024aca611b2a683eb600f83dc",
+      "review": {
+        "status": "not-reviewed",
+        "reviewedBy": null,
+        "reviewedAt": null,
+        "evidence": [],
+        "reviewedFixtureSha256": null
+      },
       "intent": "Fail over when the alternate path has enough capacity to preserve the uplink throughput requirement."
     },
     {
@@ -95,7 +151,14 @@
       "state": "implemented",
       "fixture": "customer-uplink-capacity-drops.json",
       "provenance": "synthetic",
-      "reviewStatus": "not-reviewed",
+      "fixtureSha256": "5e8ec95aaa4ff051f3b6a42d91df7b2c29196fd6c82f81ec13c0deea20f336d7",
+      "review": {
+        "status": "not-reviewed",
+        "reviewedBy": null,
+        "reviewedAt": null,
+        "evidence": [],
+        "reviewedFixtureSha256": null
+      },
       "intent": "Roll back when backup capacity falls below the service requirement during route verification."
     }
   ]

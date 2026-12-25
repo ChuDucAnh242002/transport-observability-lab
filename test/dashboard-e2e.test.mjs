@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile, readdir } from 'node:fs/promises';
 import http from 'node:http';
@@ -20,6 +21,38 @@ const DECISION_ERRORS = [
   'premature-switches', 'unnecessary-switches', 'premature-retentions',
   'unsafe-retained-trials', 'missed-eligible-switches', 'missed-rollbacks',
 ];
+
+function validateReviewRecord(scenario) {
+  const review = scenario.review;
+  assert.ok(review && typeof review === 'object', `missing review record for ${scenario.id}`);
+  assert.ok(['not-reviewed', 'domain-reviewed', 'reference-validated'].includes(review.status),
+    `invalid review status for ${scenario.id}`);
+
+  if (review.status === 'not-reviewed') {
+    assert.equal(review.reviewedBy, null, `unreviewed scenario has reviewer for ${scenario.id}`);
+    assert.equal(review.reviewedAt, null, `unreviewed scenario has review date for ${scenario.id}`);
+    assert.deepEqual(review.evidence, [], `unreviewed scenario has review evidence for ${scenario.id}`);
+    assert.equal(review.reviewedFixtureSha256, null,
+      `unreviewed scenario has reviewed fixture hash for ${scenario.id}`);
+    return;
+  }
+
+  assert.ok(typeof review.reviewedBy === 'string' && review.reviewedBy.trim(),
+    `missing reviewer for ${scenario.id}`);
+  const reviewedAt = Date.parse(`${review.reviewedAt}T00:00:00Z`);
+  assert.ok(typeof review.reviewedAt === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(review.reviewedAt) &&
+    Number.isFinite(reviewedAt) &&
+    new Date(reviewedAt).toISOString().slice(0, 10) === review.reviewedAt,
+  `invalid review date for ${scenario.id}`);
+  assert.ok(Array.isArray(review.evidence) && review.evidence.length > 0 &&
+    review.evidence.every((item) => typeof item === 'string' && item.trim()),
+  `missing review evidence for ${scenario.id}`);
+  assert.match(review.reviewedFixtureSha256 ?? '', /^[a-f0-9]{64}$/,
+    `invalid reviewed fixture hash for ${scenario.id}`);
+  assert.equal(review.reviewedFixtureSha256, scenario.fixtureSha256,
+    `review does not match the current fixture for ${scenario.id}`);
+}
 
 function evaluateDecision(actual, expected) {
   const mismatches = Object.keys(expected).filter((key) => actual[key] !== expected[key]);
@@ -210,9 +243,16 @@ async function loadCustomerPack(filename = scenarioCatalog.scenarios
 }
 
 test('scenario catalog validates required profiles and traceability', async () => {
-  assert.equal(scenarioCatalog.version, 1);
+  assert.equal(scenarioCatalog.version, 2);
   assert.equal(scenarioCatalog.scenarios.length, scenarioCatalog.targetCount);
   assert.equal(scenarioCatalog.targetCount, 8);
+  assert.deepEqual(scenarioCatalog.dataLineage, {
+    provenance: 'synthetic',
+    method: 'hand-authored fixed fixture samples',
+    customerDataIncluded: false,
+    calibration: 'none',
+    limitations: 'Illustrative inputs; not calibrated against customer or production measurements.',
+  });
 
   const ids = scenarioCatalog.scenarios.map((scenario) => scenario.id);
   assert.equal(new Set(ids).size, ids.length, 'scenario IDs must be unique');
@@ -222,8 +262,9 @@ test('scenario catalog validates required profiles and traceability', async () =
     assert.ok(typeof scenario.condition === 'string' && scenario.condition, `missing condition for ${scenario.id}`);
     assert.ok(typeof scenario.intent === 'string' && scenario.intent, `missing intent for ${scenario.id}`);
     assert.ok(['synthetic', 'customer-derived'].includes(scenario.provenance), `invalid provenance for ${scenario.id}`);
-    assert.ok(['not-reviewed', 'domain-reviewed', 'reference-validated'].includes(scenario.reviewStatus),
-      `invalid review status for ${scenario.id}`);
+    assert.equal(scenario.provenance, scenarioCatalog.dataLineage.provenance,
+      `scenario provenance must match catalog lineage for ${scenario.id}`);
+    validateReviewRecord(scenario);
     assert.ok(['planned', 'implemented'].includes(scenario.state), `invalid state for ${scenario.id}`);
     assert.equal(scenario.state === 'implemented', typeof scenario.fixture === 'string',
       `fixture/state mismatch for ${scenario.id}`);
@@ -238,7 +279,12 @@ test('scenario catalog validates required profiles and traceability', async () =
     'fixture files must match implemented catalog scenarios');
 
   for (const scenario of fixtures) {
-    const pack = await loadCustomerPack(scenario.fixture);
+    const fixtureBytes = await readFile(new URL(`./fixtures/${scenario.fixture}`, import.meta.url));
+    const fixtureSha256 = createHash('sha256').update(fixtureBytes).digest('hex');
+    assert.equal(scenario.fixtureSha256, fixtureSha256,
+      `fixture checksum mismatch for ${scenario.id}`);
+    validateReviewRecord(scenario);
+    const pack = validateCustomerPack(JSON.parse(fixtureBytes));
     assert.equal(pack.scenarioId, scenario.id);
     assert.equal(pack.service.id, scenario.service);
     assert.equal(pack.provenance, scenario.provenance);
@@ -247,6 +293,38 @@ test('scenario catalog validates required profiles and traceability', async () =
       'switch-and-retain': 'completed', 'switch-and-rollback': 'rolled-back',
     }[scenario.decisionCategory], `decision category must match expected outcome for ${scenario.id}`);
   }
+});
+
+test('review approval requires reviewer evidence tied to the exact fixture', () => {
+  const scenario = {
+    id: 'review-test',
+    fixtureSha256: 'a'.repeat(64),
+    review: {
+      status: 'domain-reviewed',
+      reviewedBy: 'Transport domain reviewer',
+      reviewedAt: '2026-12-25',
+      evidence: ['requirement: transport-service-profile v1'],
+      reviewedFixtureSha256: 'a'.repeat(64),
+    },
+  };
+  assert.doesNotThrow(() => validateReviewRecord(scenario));
+
+  assert.throws(() => validateReviewRecord({
+    ...scenario,
+    review: { ...scenario.review, evidence: [] },
+  }), /missing review evidence/);
+  assert.throws(() => validateReviewRecord({
+    ...scenario,
+    review: { ...scenario.review, reviewedBy: null },
+  }), /missing reviewer/);
+  assert.throws(() => validateReviewRecord({
+    ...scenario,
+    review: { ...scenario.review, reviewedAt: '2026-02-31' },
+  }), /invalid review date/);
+  assert.throws(() => validateReviewRecord({
+    ...scenario,
+    review: { ...scenario.review, reviewedFixtureSha256: 'b'.repeat(64) },
+  }), /review does not match the current fixture/);
 });
 
 test('dashboard API carries a fiber fault through failover, recovery and return switch', async (t) => {
@@ -574,14 +652,17 @@ test('customer scenario execution coverage', async (coverage) => {
   }
   const failed = implementedScenarios.filter((scenario) => !passed.includes(scenario.id)).map((scenario) => scenario.id);
   const planned = scenarioCatalog.scenarios.filter((scenario) => scenario.state === 'planned').map((scenario) => scenario.id);
-  const reviewed = scenarioCatalog.scenarios.filter((scenario) =>
-    ['domain-reviewed', 'reference-validated'].includes(scenario.reviewStatus)).length;
+  const domainReviewed = scenarioCatalog.scenarios.filter((scenario) =>
+    scenario.review.status === 'domain-reviewed').length;
+  const referenceValidated = scenarioCatalog.scenarios.filter((scenario) =>
+    scenario.review.status === 'reference-validated').length;
   coverage.diagnostic(`Passing customer scenario coverage: ${passed.length}/${scenarioCatalog.targetCount} ` +
     `(${passed.length / scenarioCatalog.targetCount * 100}%).`);
   coverage.diagnostic(`Passing: ${passed.join(', ') || 'none'}`);
   coverage.diagnostic(`Failed: ${failed.join(', ') || 'none'}`);
   coverage.diagnostic(`Planned: ${planned.join(', ') || 'none'}`);
-  coverage.diagnostic(`Domain-reviewed/reference-validated: ${reviewed}/${scenarioCatalog.targetCount}.`);
+  coverage.diagnostic(`Domain-reviewed: ${domainReviewed}/${scenarioCatalog.targetCount}; ` +
+    `reference-validated: ${referenceValidated}/${scenarioCatalog.targetCount}.`);
   const evaluated = decisions.filter((decision) => decision.complete || decision.mismatches.length > 0);
   const correct = evaluated.filter((decision) => decision.complete && decision.mismatches.length === 0);
   const ratio = (count, total) => `${count}/${total} (${total ? `${count / total * 100}%` : 'not evaluated'})`;
