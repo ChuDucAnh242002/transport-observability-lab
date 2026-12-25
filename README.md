@@ -359,7 +359,9 @@ Builds of the same job do not run concurrently, and time out after 30 minutes.
 Create a Pipeline job using **Pipeline script from SCM** and select this
 repository and the branch containing the `Jenkinsfile`. The Jenkins worker needs
 Git, Node.js 22.19 or newer, npm, Python 3 with `venv` and pip, and access to
-the configured package registries. The first run installs the declared Node and
+the configured package registries. The pipeline targets the `cashflow-agent`
+node by its Jenkins label; change that label for a different Jenkins setup.
+The first run installs the declared Node and
 Robot dependencies in its workspace. No Kubernetes cluster or Foundry
 credentials are required. Run only trusted changes on this worker; do not make
 privileged agents or credentials available to untrusted pull requests.

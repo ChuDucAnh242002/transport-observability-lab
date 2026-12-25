@@ -1,5 +1,5 @@
 pipeline {
-    agent any
+    agent { label 'cashflow-agent' }
 
     options {
         disableConcurrentBuilds()
@@ -29,13 +29,12 @@ pipeline {
                         --outputdir ".robot-results/build-${BUILD_NUMBER}" robot
                 '''
             }
-        }
-    }
-
-    post {
-        always {
-            archiveArtifacts artifacts: ".robot-results/build-${env.BUILD_NUMBER}/*",
-                allowEmptyArchive: true
+            post {
+                always {
+                    archiveArtifacts artifacts: ".robot-results/build-${env.BUILD_NUMBER}/*",
+                        allowEmptyArchive: true
+                }
+            }
         }
     }
 }
