@@ -316,6 +316,38 @@ separate from `npm test`, creates network namespaces, and requires appropriate
 permissions. It uses actual packets and measurements in a synthetic lab, not
 production network data or customer equipment.
 
+### Multi-vendor BGP interoperability experiment
+
+The separate `network-lab/multivendor/` scenario is designed to run Nokia SR
+Linux 24.10.1 and Arista cEOS 4.32.0F in Containerlab. It checks BGP peer
+state on both nodes, reciprocal BGP routes, and loopback ICMP probes before,
+during and after a data-link outage. A low-priority cEOS discard route keeps
+fault-phase probes from escaping through the management default route. A
+successful run prints the image IDs, Containerlab version and phase evidence.
+
+On a trusted, disposable Linux host, install Docker and Containerlab with
+network-namespace permissions. Obtain the SR Linux image and the cEOS archive
+under their respective vendor terms; cEOS requires an Arista account. Import
+the cEOS archive locally as `ceos:4.32.0F` and make
+`ghcr.io/nokia/srlinux:24.10.1` available locally. See the Containerlab
+[SR Linux](https://containerlab.dev/manual/kinds/srl/) and
+[cEOS](https://containerlab.dev/manual/kinds/ceos/) documentation.
+
+```sh
+npm run network-lab:multivendor
+```
+
+The runner refuses missing images, uses a unique disposable topology and
+management network, and attempts to destroy its lab even after a failure.
+If cleanup fails it reports the retained topology path for manual recovery.
+The images are not distributed by this repository. Vendor management services
+may use default credentials; do not expose this lab to untrusted networks.
+This is an experimental scenario, not yet validated with the vendor images in
+this environment. Passing would establish only the tested virtual-image BGP and
+ICMP behavior, not physical-device, production, or Ericsson interoperability.
+It is separate from the dashboard, the eight synthetic scenario profiles, and
+the default Jenkins pipeline.
+
 ### Robot Framework acceptance cases
 
 This case exercises the running dashboard API and its automatic workflow. It

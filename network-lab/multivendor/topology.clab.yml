@@ -1,0 +1,48 @@
+name: transportinterop
+mgmt:
+  network: transportinterop
+topology:
+  nodes:
+    srl:
+      kind: nokia_srlinux
+      image: ghcr.io/nokia/srlinux:24.10.1
+      startup-config: |
+        set / interface ethernet-1/1 admin-state enable
+        set / interface ethernet-1/1 subinterface 0 ipv4 admin-state enable
+        set / interface ethernet-1/1 subinterface 0 ipv4 address 192.0.2.1/30
+        set / interface lo0 subinterface 0 ipv4 admin-state enable
+        set / interface lo0 subinterface 0 ipv4 address 198.18.0.1/32
+        set / network-instance default interface ethernet-1/1.0
+        set / network-instance default interface lo0.0
+        set / routing-policy policy EXPORT-LOCAL statement 10 match protocol local
+        set / routing-policy policy EXPORT-LOCAL statement 10 action policy-result accept
+        set / routing-policy policy IMPORT-ALL default-action policy-result accept
+        set / network-instance default protocols bgp admin-state enable
+        set / network-instance default protocols bgp autonomous-system 65001
+        set / network-instance default protocols bgp router-id 198.18.0.1
+        set / network-instance default protocols bgp afi-safi ipv4-unicast admin-state enable
+        set / network-instance default protocols bgp group LAB ipv4-unicast admin-state enable
+        set / network-instance default protocols bgp group LAB export-policy EXPORT-LOCAL
+        set / network-instance default protocols bgp group LAB import-policy IMPORT-ALL
+        set / network-instance default protocols bgp neighbor 192.0.2.2 peer-as 65001
+        set / network-instance default protocols bgp neighbor 192.0.2.2 peer-group LAB
+        set / network-instance default protocols bgp neighbor 192.0.2.2 admin-state enable
+    ceos:
+      kind: arista_ceos
+      image: ceos:4.32.0F
+      startup-config: |
+        hostname ceos
+        ip routing
+        interface Ethernet1
+           no switchport
+           ip address 192.0.2.2/30
+           no shutdown
+        interface Loopback0
+           ip address 198.18.0.2/32
+        ip route 198.18.0.1/32 Null0 254
+        router bgp 65001
+           router-id 198.18.0.2
+           neighbor 192.0.2.1 remote-as 65001
+           network 198.18.0.2/32
+  links:
+    - endpoints: ["srl:ethernet-1/1", "ceos:eth1"]
