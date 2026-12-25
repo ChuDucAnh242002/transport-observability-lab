@@ -9,6 +9,7 @@ import { foundryFromEnv } from '../src/foundry.mjs';
 import { serviceAssessments } from '../src/services.mjs';
 import { TransportLab } from '../src/simulator.mjs';
 import { createLabServer } from '../src/server.mjs';
+import { applyCustomerPack } from './customer-pack.mjs';
 
 const scenarioCatalog = JSON.parse(await readFile(new URL('./fixtures/scenario-catalog.json', import.meta.url), 'utf8'));
 const implementedScenarios = scenarioCatalog.scenarios.filter((scenario) => scenario.state === 'implemented');
@@ -206,27 +207,6 @@ async function loadCustomerPack(filename = scenarioCatalog.scenarios
   .find((scenario) => scenario.id === 'uplink-busy-hour-capacity-blocked').fixture) {
   const data = await readFile(new URL(`./fixtures/${filename}`, import.meta.url), 'utf8');
   return validateCustomerPack(JSON.parse(data));
-}
-
-function applyCustomerPack(lab, pack) {
-  const sample = lab.sample.bind(lab);
-  const startedAt = lab.clock();
-  lab.sample = (now) => {
-    sample(now);
-    const sampleIndex = Math.min(Math.floor((now - startedAt) / pack.intervalMs), pack.samples.length - 1);
-    const observations = pack.samples[sampleIndex];
-    for (const path of [pack.activePath, pack.backupPath]) {
-      const values = observations[path.route];
-      Object.assign(lab.site(pack.site).measurements[path.route], {
-        available: values.available, utilization: values.utilization, loss: values.lossRatio, delayMs: values.delayMs,
-      });
-      Object.assign(lab.domainSample.links[path.link], {
-        available: Number(values.available), utilization: values.utilization,
-        loss_ratio: values.lossRatio, delay_ms: values.delayMs,
-      });
-    }
-    lab.domainSample.links[pack.backupPath.link].capacity_mbps = observations.B.capacityMbps;
-  };
 }
 
 test('scenario catalog validates required profiles and traceability', async () => {
