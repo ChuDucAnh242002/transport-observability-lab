@@ -526,6 +526,13 @@ may have multiple error types. The acceptance target is 100% decision correctnes
 no unevaluated cases and zero decision errors within this synthetic catalog.
 These results do not estimate a production failure probability.
 
+### AI-assisted QA proposal
+
+An assistant-generated stale-telemetry verification case and its controlled
+mutation check are documented in [`qa-assistant/README.md`](qa-assistant/README.md).
+The proposed test is outside the regular suite and awaits human review; it is
+not domain-validated.
+
 ### Repeatability and observed flaky-test rate
 
 Run `npm run scenario:repeatability` on Linux/macOS for a sequential baseline:
