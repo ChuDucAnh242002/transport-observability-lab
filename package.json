@@ -14,7 +14,10 @@
     "scenario:repeatability": "SCENARIO_REPEATABILITY=1 node --test --test-name-pattern='scenario catalog|customer scenario execution coverage|repeatability metrics' test/dashboard-e2e.test.mjs",
     "scenario:cloud-state": "node scripts/cloud-state.mjs",
     "network-lab:integration": "node --test network-lab/live-check.mjs",
-    "network-lab:multivendor": "node network-lab/multivendor/experiment.mjs"
+    "network-lab:multivendor": "node network-lab/multivendor/experiment.mjs",
+    "test:concurrency": "node --test test/concurrency.test.mjs",
+    "test:load": "node scripts/performance.mjs load",
+    "test:soak": "node scripts/performance.mjs soak"
   },
   "dependencies": {
     "leaflet": "^1.9.4",

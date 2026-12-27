@@ -468,6 +468,51 @@ Run `npm test` for the TypeScript build and Node.js tests. Main directories:
 `src/` (server and simulation), `frontend/` (UI), `deploy/` (standard
 Kubernetes stack), `deploy-oke/` (Oracle overlay), and `test/`.
 
+### Concurrency, load and soak
+
+`npm run test:concurrency` runs the focused concurrency tests; `npm test`
+includes them. They issue overlapping HTTP requests during simultaneous site
+faults and verify that reads cannot advance sample counts, controls are rejected
+during trials, and both sites complete independently. Another test delays
+agent publication while calling the collector concurrently and checks that the
+same sample is not republished.
+
+The following opt-in commands run real-time experiments on loopback only:
+
+```sh
+npm run test:load                         # 1, 5, 10, 25 requests/s; 5 minutes per stage
+npm run test:soak                         # 5 requests/s for 1 hour
+npm run test:soak -- --seconds=28800      # 8 hours
+npm run test:load -- --seconds=20 --rates=1  # short smoke test, not a capacity result
+```
+
+The load runner tests `/api/state` and `/api/distributed-domains` separately at
+each rate; the defaults take about 40 minutes. Soak uses the distributed
+endpoint and repeats a simulated failover and reset roughly every five minutes.
+`--seconds` is the duration of **each** stage (20–28,800); `--rates` is a
+comma-separated list of integer requests/second (1–100), or one rate for soak.
+For soak, `--cycle-seconds` changes the interval between fault cycles (20–3,600
+seconds; default 300). Run on a trusted host and avoid other load when comparing
+results.
+
+The runner starts an isolated dashboard and three collectors in the same Node
+process. They use actual loopback HTTP and real elapsed time, but the network
+telemetry is synthetic and agent publication goes to an **in-process mock**:
+there is no real di-agent, Prometheus, Kubernetes deployment, browser, or
+Containerlab network in these tests. The workload generator and collectors share
+the measured process, so CPU and RSS include the generator. Results describe
+this setup, not production capacity or real network throughput.
+
+Each stage prints a JSON report with scheduled, sent, missed and successful
+requests; errors; p95 response latency rounded up to milliseconds; sampled
+telemetry freshness; completed fault cycles; mock publication count; CPU; and
+RSS samples at approximately one-minute intervals. It fails on missed requests,
+errors, stale telemetry, missing publications, incorrect failover/recovery,
+or p95 above the **provisional** 1,000 ms threshold. The threshold is a lab
+smoke target, not a measured SLO. RSS is reported for trend review, not
+automatically judged as a memory leak. A short run validates the harness only;
+it is not evidence that the one-hour or eight-hour soak passed.
+
 The versioned scenario catalog in `test/fixtures/scenario-catalog.json` defines
 eight required customer-like scenario slots across the interactive and
 uplink-heavy services. All eight have executable data packs covering a
