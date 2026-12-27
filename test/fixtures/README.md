@@ -45,3 +45,53 @@ reviewed these profiles as part of this change, and no customer or production
 measurements were introduced. The checksum establishes which fixture bytes the
 catalog describes; it does not establish that the values are realistic or
 correct.
+
+## Worked example: uplink backup capacity drops during verification
+
+Fixture: `customer-uplink-capacity-drops.json`
+
+Scenario ID: `uplink-failover-capacity-drops`
+
+### Testable lab requirement
+
+For this simulator, a route trial must roll back if any of its three distinct,
+fresh verification samples shows that the backup fails the modeled service
+throughput check. A later passing sample must not erase that earlier failure.
+After rollback, the simulator must not immediately retry while the original
+route remains degraded.
+
+This is an explicit lab policy for exercising failover behavior. It is not an
+Ericsson, customer, or transport-standard requirement.
+
+### Inputs, units, and expected behavior
+
+- The fictional uplink-heavy service has a demand of **60 Mbps** and a modeled
+  minimum delivered throughput of **50 Mbps**.
+- Samples are **2,000 ms (2 seconds)** apart. The simulator starts a trial
+  after **three** fresh degraded samples on active route A, then checks **three**
+  distinct fresh samples after switching to backup route B.
+- The fixture estimates delivered throughput as
+  `min(demand, capacity * (1 - utilization)) * (1 - lossRatio)`.
+  Capacity and demand are in Mbps; utilization and loss ratio are fractions.
+- The first backup verification sample passes: capacity **98 Mbps**,
+  utilization **0.32**, and loss ratio **0.005** produce an estimated
+  **59.70 Mbps**.
+- The second verification sample fails: capacity **60 Mbps**, utilization
+  **0.30**, and loss ratio **0.004** produce **41.83 Mbps**, below the
+  **50 Mbps** minimum.
+- The third verification sample recovers: capacity **94 Mbps**, utilization
+  **0.26**, and loss ratio **0.004** produce **59.76 Mbps**. Despite this
+  recovery, the earlier failed sample requires the trial to roll back to route
+  A by the end of verification. The subsequent sample keeps route A selected
+  and does not immediately start another trial.
+
+### Limits of this evidence
+
+These are fixed, hand-authored synthetic values, not measured network traffic
+or customer data. Throughput is the simulator's backhaul estimate, not an
+end-to-end measurement; the **2-second** interval, three-sample windows, and
+rollback rule are lab assumptions. This case checks one deterministic sequence
+and does not establish production performance, a failure probability, or
+customer representativeness. Its expected behavior should be reviewed against
+an approved requirement or documented lab policy before being described as
+domain-validated.
