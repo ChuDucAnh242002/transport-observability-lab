@@ -28,6 +28,10 @@ button:focus-visible, select:focus-visible { outline: 3px solid #fff; outline-of
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .grid .panel { min-width: 0; }
 .service-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; margin: 16px 0; }
+.discovery-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; margin-top: 16px; }
+.discovery-grid details { border: 1px solid #435671; border-radius: 10px; padding: 14px; overflow-wrap: anywhere; }
+.discovery-grid summary { font-weight: 700; }
+.discovery-list { padding-left: 20px; font-size: .88rem; }
 .service { border: 1px solid #435671; border-radius: 10px; padding: 16px; overflow-wrap: anywhere; }
 .service-status { font-size: .8rem; color: #9deee0; text-align: right; }
 .service-status.violation, .service-status.at-risk { color: #ffbf8f; }

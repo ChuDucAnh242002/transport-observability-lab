@@ -48,6 +48,20 @@ type Distributed = { topology: Topology; scenario: Scenario; observations: Obser
 type Candidate = { CandidateID: string; FromID: string; ToID: string; Status: string; NObservations: number; MIScore: number; PValue: number; Reason?: string };
 type AgentInsight = { node: string; candidates: Candidate[] };
 type Insights = Record<string, Result<AgentInsight>>;
+type DiscoveryNode = { id: string; name: string; site: string; vendor: string; productFamily: string; model: string; status: string };
+type DiscoveryLink = { id: string; name: string; sourceNodeId: string; targetNodeId: string; type: string; status: string };
+type DiscoveryService = { id: string; name: string; sourceNodeId: string; targetNodeId: string; linkIds: string[]; status: string };
+type InventoryItem = { id: string; nodeId: string; category: string; manufacturer: string; model: string; serialNumber: string; softwareVersion: string; status: string };
+type DiscoveryState = {
+  status: 'not-run' | 'running' | 'completed' | 'unavailable';
+  source: 'simulated';
+  latestRun: { id: number; status: 'running' | 'completed' | 'failed'; startedAt: number; completedAt: number | null } | null;
+  snapshot: null | {
+    schemaVersion: number; provenance: 'simulated'; discoveredAt: number;
+    nodes: DiscoveryNode[]; links: DiscoveryLink[]; services: DiscoveryService[]; inventory: InventoryItem[];
+  };
+  error: string | null;
+};
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, options);
@@ -188,6 +202,65 @@ function SynchronizationPanel({ lab, busy, anyTrial, action }: {
       </article>;
     })}</div>}
     <p className="muted">Automatic switching requires three consecutive fresh quality samples and then three fresh verification samples. Disagreement is labeled uncertain; the simulator does not infer spoofing or which reference is at fault.</p>
+  </section>;
+}
+
+function DiscoveryPanel() {
+  const [discovery, setDiscovery] = useState<DiscoveryState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const refresh = useCallback(async () => {
+    setDiscovery(await request<DiscoveryState>('/api/discovery/snapshot'));
+    setError('');
+  }, []);
+
+  useEffect(() => {
+    void refresh().catch((e) => setError(message(e)));
+  }, [refresh]);
+
+  async function runDiscovery() {
+    setBusy(true);
+    setError('');
+    try {
+      setDiscovery(await request<DiscoveryState>('/api/discovery/refresh', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}),
+      }));
+    } catch (e) {
+      setError(message(e));
+      try { await refresh(); }
+      catch (refreshError) { setError(`${message(e)}; could not refresh discovery status: ${message(refreshError)}`); }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const snapshot = discovery?.snapshot;
+  return <section className="panel" aria-live="polite">
+    <p className="eyebrow">SIMULATED DEVICE DISCOVERY</p><h2>MINI-LINK nodes, services and inventory</h2>
+    <p className="muted">Fixture-backed example data only. This does not connect to Ericsson equipment and does not change the routing simulation.</p>
+    <button disabled={busy} onClick={() => void runDiscovery()}>{busy ? 'Discovering…' : 'Run discovery'}</button>
+    {error && <p className="error" role="alert">{error}</p>}
+    {discovery?.error && <p className="error" role="alert">{discovery.error}</p>}
+    {!discovery && !error && <p>Loading discovery status…</p>}
+    {discovery && <p className="muted" role="status">
+      Status: {discovery.status}
+      {discovery.latestRun?.completedAt !== null && discovery.latestRun && ` · Last run ${new Date(discovery.latestRun.completedAt).toLocaleString()}`}
+    </p>}
+    {snapshot && <div className="discovery-grid">
+      <details open><summary>Nodes ({snapshot.nodes.length})</summary><ul className="discovery-list">
+        {snapshot.nodes.map((node) => <li key={node.id}><strong>{node.name}</strong> · {node.model} · {node.site} · {node.status}</li>)}
+      </ul></details>
+      <details open><summary>Links ({snapshot.links.length})</summary><ul className="discovery-list">
+        {snapshot.links.map((link) => <li key={link.id}><strong>{link.name}</strong> · {link.sourceNodeId} → {link.targetNodeId} · {link.status}</li>)}
+      </ul></details>
+      <details open><summary>Services ({snapshot.services.length})</summary><ul className="discovery-list">
+        {snapshot.services.map((service) => <li key={service.id}><strong>{service.name}</strong> · {service.sourceNodeId} → {service.targetNodeId} · links: {service.linkIds.join(', ')} · {service.status}</li>)}
+      </ul></details>
+      <details open><summary>Inventory ({snapshot.inventory.length})</summary><ul className="discovery-list">
+        {snapshot.inventory.map((item) => <li key={item.id}><strong>{item.category}</strong> · {item.nodeId} · {item.model} · {item.serialNumber} · {item.softwareVersion}</li>)}
+      </ul></details>
+    </div>}
   </section>;
 }
 
@@ -390,6 +463,7 @@ function App() {
       </section>
       <ServicePanel lab={lab} />
       <SynchronizationPanel lab={lab} busy={busy} anyTrial={anyTrial} action={action} />
+      <DiscoveryPanel />
       <section className="panel"><p className="eyebrow">SHARED SIMULATION</p><h2>Geographic transport topology</h2>
         <p className="muted">Fictional locations near Helsinki, not actual sites. Lines are schematic, not real routes or distance models.</p>
         <p className="muted map-note">Select a line or button to inspect it and simulate a fault. Thick lines are the active backhauls at each site. Green = healthy, orange = degraded or unavailable; dashed gray = unknown or unmeasured.</p>

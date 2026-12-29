@@ -19,6 +19,8 @@ class TransportLabLibrary:
         self.base_url: str | None = None
         self.workflow_id: int | None = None
         self.failed_verification_at: int | None = None
+        self.discovery_route: str | None = None
+        self.discovery_revision: int | None = None
 
     @keyword("Start Local Dashboard")
     def start_local_dashboard(self) -> None:
@@ -87,6 +89,63 @@ class TransportLabLibrary:
         )
         self.workflow_id = state["sites"]["site-1"]["workflow"]["id"]
         return state
+
+    @keyword("Get Discovery Snapshot")
+    def get_discovery_snapshot(self) -> dict[str, Any]:
+        return self._request_json("GET", "/api/discovery/snapshot")
+
+    @keyword("Discovery Should Not Have Run")
+    def discovery_should_not_have_run(self, state: dict[str, Any]) -> None:
+        if state.get("status") != "not-run" or state.get("snapshot") is not None:
+            raise AssertionError(f"Expected an empty initial discovery state, got {state}")
+        simulation = self._request_json("GET", "/api/state")
+        self.discovery_route = simulation["route"]
+        self.discovery_revision = simulation["revision"]
+
+    @keyword("Run Simulated Discovery")
+    def run_simulated_discovery(self) -> dict[str, Any]:
+        state = self._request_json("POST", "/api/discovery/refresh", {})
+        if state.get("status") != "completed":
+            raise AssertionError(f"Simulated discovery did not complete: {state}")
+        return state
+
+    @keyword("Discovery Snapshot Should Be Complete")
+    def discovery_snapshot_should_be_complete(self, state: dict[str, Any]) -> None:
+        if state.get("source") != "simulated" or state.get("snapshot", {}).get("provenance") != "simulated":
+            raise AssertionError("Discovery results must be marked as simulated")
+        snapshot = state["snapshot"]
+        nodes = {item["id"] for item in snapshot["nodes"]}
+        links = {item["id"] for item in snapshot["links"]}
+        if not all(snapshot.get(category) for category in ("nodes", "links", "services", "inventory")):
+            raise AssertionError("Expected nodes, links, services and inventory in the discovery snapshot")
+        for link in snapshot["links"]:
+            if link["sourceNodeId"] not in nodes or link["targetNodeId"] not in nodes:
+                raise AssertionError(f"Link references an unknown node: {link}")
+        for service in snapshot["services"]:
+            if service["sourceNodeId"] not in nodes or service["targetNodeId"] not in nodes:
+                raise AssertionError(f"Service references an unknown node: {service}")
+            if not set(service["linkIds"]).issubset(links):
+                raise AssertionError(f"Service references an unknown link: {service}")
+        if any(item["nodeId"] not in nodes for item in snapshot["inventory"]):
+            raise AssertionError("Inventory references an unknown node")
+
+    @keyword("Repeated Discovery Should Preserve IDs")
+    def repeated_discovery_should_preserve_ids(self, first: dict[str, Any], second: dict[str, Any]) -> None:
+        for category in ("nodes", "links", "services", "inventory"):
+            first_ids = [item["id"] for item in first["snapshot"][category]]
+            second_ids = [item["id"] for item in second["snapshot"][category]]
+            if first_ids != second_ids:
+                raise AssertionError(f"Repeated discovery changed {category} IDs")
+
+    @keyword("Discovery Should Not Change Routing")
+    def discovery_should_not_change_routing(self, state: dict[str, Any]) -> None:
+        if state.get("status") != "completed":
+            raise AssertionError(f"Expected a completed discovery run, got {state}")
+        current = self._request_json("GET", "/api/state")
+        if self.discovery_route is None or self.discovery_revision is None:
+            raise RuntimeError("Get the initial simulation state before running discovery")
+        if current["route"] != self.discovery_route or current["revision"] != self.discovery_revision:
+            raise AssertionError("Discovery changed the existing routing simulation")
 
     @keyword("Route Should Still Be A And Collecting")
     def route_should_still_be_a_and_collecting(self, state: dict[str, Any]) -> None:

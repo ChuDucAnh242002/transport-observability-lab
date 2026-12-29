@@ -46,6 +46,18 @@ backhaul. Paused, stale or missing inputs produce unknown checks. Because
 fronthaul packet performance and the interconnect are unmeasured, a pass
 means only that the modeled checks pass, not that an end-to-end SLA is met.
 
+## Simulated device discovery
+
+The dashboard's **Run discovery** control calls `POST /api/discovery/refresh`;
+`GET /api/discovery/snapshot` returns the latest run and its nodes, links,
+services, and equipment inventory. The source is a fixed, in-repository
+simulation fixture with stable IDs and checked relationships. Results are
+explicitly marked `simulated`; MINI-LINK labels and inventory values are
+examples, not data from Ericsson equipment. Discovery is in-memory, does not
+update the routing topology or telemetry, and never changes a route. A failed
+or invalid refresh reports an error while retaining the last successful
+snapshot.
+
 ## Synchronization assurance
 
 Each site has a synthetic local GNSS reference and a network PTP reference.
@@ -368,6 +380,10 @@ during verification and then recovers. It checks that the failed sample causes
 rollback after three verification samples and that the recovered backup does
 not trigger an immediate retry while the original path remains degraded.
 
+The discovery acceptance case runs the simulated refresh against the local
+dashboard API, checks object relationships and stable IDs on a repeated run,
+and verifies that routing state is unchanged.
+
 After installing the Node dependencies, run:
 
 ```sh
@@ -570,6 +586,10 @@ missed rollbacks. Counts are per case, not per repeated observation; one case
 may have multiple error types. The acceptance target is 100% decision correctness,
 no unevaluated cases and zero decision errors within this synthetic catalog.
 These results do not estimate a production failure probability.
+
+For Ericsson-focused quality engineering planning and requirement-to-test
+traceability, see
+[`docs/requirements-traceability-matrix.md`](docs/requirements-traceability-matrix.md).
 
 ### AI-assisted QA proposal
 

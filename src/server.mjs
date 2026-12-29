@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { TransportLab } from './simulator.mjs';
 import { AgentBridge } from './di-agent.mjs';
 import { collectDomains, topology } from './distributed.mjs';
+import { DiscoveryInventory } from './discovery.mjs';
 import { foundryFromEnv } from './foundry.mjs';
 
 const distDir = new URL('../dist/', import.meta.url);
@@ -27,7 +28,8 @@ async function body(req) {
 }
 
 export function createLabServer({ lab = new TransportLab(), bridge = null, domainURL = null, distributedURLs = null, foundry = null,
-  publicOrigin = null, privateOrigin = null, grafanaURL = 'http://127.0.0.1:3000/d/transport-lab/transport-telemetry' } = {}) {
+  publicOrigin = null, privateOrigin = null, discoveryProvider, discoveryClock = Date.now,
+  grafanaURL = 'http://127.0.0.1:3000/d/transport-lab/transport-telemetry' } = {}) {
   if (publicOrigin !== null) {
     const url = new URL(publicOrigin);
     if (url.protocol !== 'https:' || url.origin !== publicOrigin || url.username || url.password) {
@@ -45,6 +47,7 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
   if (!['http:', 'https:'].includes(grafana.protocol) || grafana.username || grafana.password) {
     throw new Error('GRAFANA_URL must be an HTTP(S) URL without credentials');
   }
+  const discovery = new DiscoveryInventory({ provider: discoveryProvider, clock: discoveryClock });
   let investigatingWithAI = false;
   function investigate() {
     for (const siteId of ['site-1', 'site-2']) investigateSite(siteId);
@@ -98,6 +101,8 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         const state = lab.snapshot();
         investigate();
         json(res, 200, { ...state, grafanaURL: grafana.href, workflow: { ...state.workflow, discovery: lab.workflow.discovery }, ai: { enabled: !!foundry, busy: investigatingWithAI, privateOrigin }, bridge: bridge?.status ?? { enabled: false, state: 'disabled' } });
+      } else if (req.method === 'GET' && url.pathname === '/api/discovery/snapshot') {
+        json(res, 200, discovery.read());
       } else if (req.method === 'GET' && url.pathname === '/api/insights') {
         if (!bridge) return json(res, 503, { error: 'di-agent bridge is disabled' });
         try {
@@ -124,12 +129,17 @@ export function createLabServer({ lab = new TransportLab(), bridge = null, domai
         } catch (error) {
           json(res, 502, { error: `Domain service unavailable: ${error.message}` });
         }
-      } else if (req.method === 'POST' && ['/api/link-condition', '/api/timing-condition', '/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/workflow/approve', '/api/workflow/dismiss', '/api/workflow/ai-investigate'].includes(url.pathname)) {
+      } else if (req.method === 'POST' && ['/api/link-condition', '/api/timing-condition', '/api/scenario', '/api/pause', '/api/apply', '/api/reset', '/api/domain-scenario', '/api/discovery/refresh', '/api/workflow/approve', '/api/workflow/dismiss', '/api/workflow/ai-investigate'].includes(url.pathname)) {
         const origin = req.headers.origin;
         if ((origin && origin !== (publicOrigin ?? `http://${req.headers.host}`) && origin !== privateOrigin) || req.headers['sec-fetch-site'] === 'cross-site') {
           return json(res, 403, { error: 'Cross-origin requests are not allowed' });
         }
         const input = await body(req);
+        if (url.pathname === '/api/discovery/refresh') {
+          const state = await discovery.refresh();
+          json(res, state.status === 'unavailable' ? 502 : 200, state);
+          return;
+        }
         if (url.pathname === '/api/workflow/ai-investigate') {
           if (!foundry) return json(res, 503, { error: 'Azure Foundry is not configured.' });
           if (investigatingWithAI) return json(res, 409, { error: 'An AI investigation is already running.' });
