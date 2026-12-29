@@ -6,8 +6,8 @@ metadata:
 data:
   prometheus.yml: |
     global:
-      scrape_interval: 5s
-      scrape_timeout: 4s
+      scrape_interval: 2s
+      scrape_timeout: 2s
     scrape_configs:
       - job_name: transport-domains
         static_configs:
@@ -126,7 +126,11 @@ data:
         {"id": 11, "type": "timeseries", "title": "Backhaul loss by link (simulated probes)", "gridPos": {"x": 0, "y": 40, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_loss_ratio{domain=~\"$domain\"}", "legendFormat": "{{site}} · {{link}}"}]},
         {"id": 12, "type": "timeseries", "title": "Backhaul RTT by link (ms)", "gridPos": {"x": 12, "y": 40, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_delay_ms{domain=~\"$domain\"}", "legendFormat": "{{site}} · {{link}}"}]},
         {"id": 13, "type": "timeseries", "title": "Backhaul utilization by link (fraction)", "gridPos": {"x": 0, "y": 48, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_utilization{domain=~\"$domain\"}", "legendFormat": "{{site}} · {{link}}"}]},
-        {"id": 14, "type": "timeseries", "title": "Link availability (1 = available)", "gridPos": {"x": 12, "y": 48, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_available{domain=~\"$domain\"}", "legendFormat": "{{site}} · {{link}}"}]}
+        {"id": 14, "type": "timeseries", "title": "Link availability (1 = available)", "gridPos": {"x": 12, "y": 48, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_available{domain=~\"$domain\"}", "legendFormat": "{{site}} · {{link}}"}]},
+        {"id": 15, "type": "timeseries", "title": "Microwave RX / TX power (dBm; simulated)", "gridPos": {"x": 0, "y": 56, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_rx_power_dbm{domain=~\"$domain\"}", "legendFormat": "RX · {{site}} · {{link}}"}, {"expr": "transport_link_tx_power_dbm{domain=~\"$domain\"}", "legendFormat": "TX · {{site}} · {{link}}"}]},
+        {"id": 16, "type": "timeseries", "title": "Microwave TX-RX power difference (dB; simulated)", "gridPos": {"x": 12, "y": 56, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_attenuation_db{domain=~\"$domain\"}", "legendFormat": "{{site}} · {{link}}"}]},
+        {"id": 17, "type": "timeseries", "title": "Microwave MSE (dB; simulated)", "gridPos": {"x": 0, "y": 64, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_mse_db{domain=~\"$domain\"}", "legendFormat": "{{site}} · {{link}}"}]},
+        {"id": 18, "type": "timeseries", "title": "Microwave modulation (bits/symbol; simulated)", "gridPos": {"x": 12, "y": 64, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "transport-prometheus"}, "targets": [{"expr": "transport_link_modulation_bits_per_symbol{domain=~\"$domain\"}", "legendFormat": "{{site}} · {{link}}"}]}
       ]
     }
 ---

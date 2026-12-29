@@ -58,6 +58,42 @@ update the routing topology or telemetry, and never changes a route. A failed
 or invalid refresh reports an error while retaining the last successful
 snapshot.
 
+## Synthetic link telemetry and history
+
+The existing simulator and collectors update every two seconds; the standard
+Prometheus deployment scrapes every two seconds and Grafana displays history.
+Scrapes and simulation ticks are independent, so scheduling, failures, or
+restarts can repeat or miss samples: this is not a guarantee of capturing
+every observation. Prometheus stores scrape-time values, while
+`transport_observation_timestamp_seconds` identifies the latest source
+observation. The standard deployment retains up to seven days or 1 GB,
+whichever limit is reached first; standalone mode does not store history.
+
+For each microwave link, RX and TX power are synthetic dBm values. RX equals
+the existing simulated microwave signal; the TX-RX difference in dB is an
+illustrative attenuation proxy, not a measured propagation loss or a link
+budget. MSE is an illustrative normalized mean-squared error in dB
+(`10 * log10(normalized MSE)`); values closer to zero represent greater error.
+Modulation is encoded as 2, 4, 6, or 8 bits per symbol (QPSK, 16-QAM, 64-QAM,
+or 256-QAM respectively), selected using fictional capacity thresholds rather
+than an Ericsson adaptive-modulation model. Capacity is Mbit/s, utilization and
+packet loss are fractions, and RTT is milliseconds. All values and ranges are
+fictional and should not be used to infer hardware performance.
+
+Unavailable microwave links omit the new RF measurements; paused or stale
+observations stop exporting link values after the freshness window. Missing data
+is not zero. Historical samples remain historical; always check
+`transport_observation_fresh` and the observation timestamp when using them.
+New metrics are observational only and do not influence route decisions.
+
+Run `npm run test:prometheus` on a trusted Linux host with Docker and the
+locally available `prom/prometheus:v2.54.1` image to test actual scrape history,
+fault/recovery and stale samples. It starts an isolated temporary Prometheus
+container bound to loopback using host networking and an in-process synthetic
+collector with a mock agent, and removes the container and temporary files.
+It does not deploy Kubernetes or contact network equipment. The test does not
+prove that every two-second source sample is stored.
+
 ## Synchronization assurance
 
 Each site has a synthetic local GNSS reference and a network PTP reference.
