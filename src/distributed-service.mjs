@@ -47,11 +47,15 @@ function validLinks(domain, links) {
     if (!values || typeof values !== 'object') return false;
     const expected = domain === 'optical' ? ['available', 'received_power_dbm']
       : [...(domain === 'microwave' ? ['signal_dbm', 'capacity_mbps'] : []), 'available',
-        ...(values.available === 1 ? ['utilization', 'loss_ratio', 'delay_ms'] : [])];
+        ...(values.available === 1 ? [
+          'utilization', 'loss_ratio', 'delay_ms',
+          ...(domain === 'microwave' ? ['rx_power_dbm', 'tx_power_dbm', 'attenuation_db', 'mse_db', 'modulation_bits_per_symbol'] : []),
+        ] : [])];
     return (values.available === 0 || values.available === 1) &&
       Object.keys(values).length === expected.length &&
       expected.every((key) => Number.isFinite(values[key]) &&
-        values[key] >= linkMetricSpecs[key][1][0] && values[key] <= linkMetricSpecs[key][1][1]);
+        values[key] >= linkMetricSpecs[key][1][0] && values[key] <= linkMetricSpecs[key][1][1]) &&
+      (domain !== 'microwave' || values.available !== 1 || [2, 4, 6, 8].includes(values.modulation_bits_per_symbol));
   });
 }
 

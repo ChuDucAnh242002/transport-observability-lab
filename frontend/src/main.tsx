@@ -376,6 +376,12 @@ function LinkDetail({ link, data, lab, busy, action }: { link: Link; data: Distr
       {domain === 'optical' ? values.available === 0 ? 'Unavailable' : `Received power: ${values.received_power_dbm.toFixed(1)} dBm`
         : `${values.available ? 'Available' : 'Unavailable'}${domain === 'microwave' ? ` · Signal: ${values.signal_dbm.toFixed(1)} dBm · Capacity: ${values.capacity_mbps.toFixed(1)} Mbit/s` : ''}${values.available ? ` · Loss ${(values.loss_ratio * 100).toFixed(2)}% · RTT ${values.delay_ms.toFixed(1)} ms · Utilization ${(values.utilization * 100).toFixed(1)}%` : ''}`}
       {' · '}Updated {new Date(current.at).toLocaleTimeString()}</p>}
+    {domain === 'microwave' && status !== 'unknown' && values?.available === 1 &&
+      ['rx_power_dbm', 'tx_power_dbm', 'attenuation_db', 'mse_db', 'modulation_bits_per_symbol'].every((key) => Number.isFinite(values[key])) &&
+      <p>Simulated RX / TX: {values.rx_power_dbm.toFixed(1)} / {values.tx_power_dbm.toFixed(1)} dBm
+        {' · '}Power difference: {values.attenuation_db.toFixed(1)} dB
+        {' · '}MSE: {values.mse_db.toFixed(1)} dB
+        {' · '}Modulation: {values.modulation_bits_per_symbol} bits/symbol</p>}
     {domain && status === 'unknown' && <p>Domain telemetry is unavailable, stale, paused or waiting for the current scenario.
       {source && !source.ok && <> {source.error}</>}{source?.ok && source.data.status.error && <> {source.data.status.error}</>}</p>}
     {path && !showPath && <p>Path telemetry is unavailable or stale.</p>}

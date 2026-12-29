@@ -31,6 +31,11 @@ export const topology = {
 export const linkMetricSpecs = {
   received_power_dbm: ['dBm', [-40, 0]],
   signal_dbm: ['dBm', [-100, -30]],
+  rx_power_dbm: ['dBm', [-100, -30]],
+  tx_power_dbm: ['dBm', [0, 30]],
+  attenuation_db: ['dB', [0, 150]],
+  mse_db: ['dB', [-40, 0]],
+  modulation_bits_per_symbol: ['bits/symbol', [2, 8]],
   capacity_mbps: ['Mbit/s', [0, 200]],
   available: ['boolean', [0, 1]],
   utilization: ['share', [0, 1]],
@@ -67,6 +72,18 @@ export function linkObservations(at, optical, microwave, measurements, faults = 
     } else if (faults[id] === 'unavailable') {
       links[id] = id.includes('microwave') ? { available: 0, signal_dbm: -100, capacity_mbps: 0 } : { available: 0 };
     }
+  }
+  for (const [id, txPower] of [['microwave-backhaul', 18], ['site-2-microwave-backhaul', 17]]) {
+    const link = links[id];
+    if (link.available !== 1) continue;
+    const rxPower = link.signal_dbm;
+    Object.assign(link, {
+      rx_power_dbm: rxPower,
+      tx_power_dbm: txPower,
+      attenuation_db: txPower - rxPower,
+      mse_db: -28 + Math.max(0, -60 - rxPower) * 0.4,
+      modulation_bits_per_symbol: link.capacity_mbps >= 100 ? 8 : link.capacity_mbps >= 70 ? 6 : 4,
+    });
   }
   return links;
 }

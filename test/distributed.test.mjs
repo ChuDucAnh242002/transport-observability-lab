@@ -285,7 +285,7 @@ test('collector publishes its domain samples and rejects a different agent owner
     scenarioURL: 'http://example.test', fetcher: async () => new Response(JSON.stringify({ name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample })),
   });
   await service.collect();
-  assert.equal(sent.length, 16);
+  assert.equal(sent.length, 26);
   assert.ok(sent.every((row) => row.node_id === 'node-1'));
   assert.ok(sent.some((row) => row.subject === 'link:site-2-microwave-backhaul' && row.metric_type === 'link_capacity_mbps'));
   assert.equal(sent.find((row) => row.metric_type === 'microwave_ip_loss_ratio').value, state.measurements.B.loss);
@@ -303,6 +303,94 @@ test('collector publishes its domain samples and rejects a different agent owner
     assert.equal(insights.status, 502);
     assert.match((await insights.json()).error, /owner mismatch/);
   } finally { service.server.close(); }
+});
+
+test('microwave RF telemetry follows faults, remains link-specific, and disappears when stale or unavailable', async (t) => {
+  let now = 100000;
+  const lab = new TransportLab(() => now);
+  const sent = [];
+  const service = createDistributedService({
+    domain: 'microwave', node: 'worker-1', pod: 'microwave-pod', clock: () => now,
+    agent: { request: async (_path, options) => { sent.push(JSON.parse(options.body)); return new Response('{}'); } },
+    scenarioURL: 'http://example.test', fetcher: async () => {
+      const state = lab.snapshot();
+      return new Response(JSON.stringify({ name: state.scenario, revision: state.revision, paused: state.paused, sample: state.domainSample }));
+    },
+  });
+  service.server.listen(0, '127.0.0.1');
+  await once(service.server, 'listening');
+  t.after(() => service.server.close());
+  const base = `http://127.0.0.1:${service.server.address().port}`;
+  const scrape = async () => (await fetch(`${base}/metrics`)).text();
+  const fields = {
+    rx_power_dbm: 'dBm', tx_power_dbm: 'dBm', attenuation_db: 'dB',
+    mse_db: 'dB', modulation_bits_per_symbol: 'bits/symbol',
+  };
+  await service.collect();
+  const healthy = structuredClone(lab.snapshot().domainSample.links);
+  const initialRoute = lab.snapshot().route;
+  let text = await scrape();
+  for (const [field, unit] of Object.entries(fields)) {
+    for (const id of ['microwave-backhaul', 'site-2-microwave-backhaul']) {
+      const sample = sent.find((item) => item.subject === `link:${id}` && item.metric_type === `link_${field}`);
+      assert.equal(sample.unit, unit);
+      assert.equal(sample.value, healthy[id][field]);
+      assert.match(text, new RegExp(`transport_link_${field}\\{[^}]*provenance="synthetic"[^}]*link="${id}"\\}`));
+    }
+  }
+  lab.setLinkCondition('microwave-backhaul', 'degraded');
+  now += 2000;
+  lab.tick();
+  await service.collect();
+  const impaired = lab.snapshot().domainSample.links;
+  assert.ok(impaired['microwave-backhaul'].rx_power_dbm < healthy['microwave-backhaul'].rx_power_dbm);
+  assert.ok(impaired['microwave-backhaul'].attenuation_db > healthy['microwave-backhaul'].attenuation_db);
+  assert.ok(impaired['microwave-backhaul'].mse_db > healthy['microwave-backhaul'].mse_db);
+  assert.ok(impaired['microwave-backhaul'].modulation_bits_per_symbol < healthy['microwave-backhaul'].modulation_bits_per_symbol);
+  assert.equal(impaired['site-2-microwave-backhaul'].modulation_bits_per_symbol, healthy['site-2-microwave-backhaul'].modulation_bits_per_symbol);
+  assert.equal(lab.snapshot().route, initialRoute);
+  lab.setLinkCondition('microwave-backhaul', 'healthy');
+  await service.collect();
+  assert.equal(lab.snapshot().domainSample.links['microwave-backhaul'].modulation_bits_per_symbol, 8);
+  lab.setLinkCondition('microwave-backhaul', 'unavailable');
+  await service.collect();
+  text = await scrape();
+  for (const field of Object.keys(fields)) {
+    assert.doesNotMatch(text, new RegExp(`transport_link_${field}\\{[^}]*link="microwave-backhaul"\\}`));
+    assert.match(text, new RegExp(`transport_link_${field}\\{[^}]*link="site-2-microwave-backhaul"\\}`));
+  }
+  now += 10001;
+  text = await scrape();
+  assert.match(text, /transport_observation_fresh\{[^}]+\} 0/);
+  assert.doesNotMatch(text, /transport_link_rx_power_dbm\{/);
+});
+
+test('collector rejects missing or invalid microwave RF data without publishing it', async (t) => {
+  const lab = new TransportLab(() => 100000);
+  const state = lab.snapshot();
+  let sent = 0;
+  const service = createDistributedService({
+    domain: 'microwave', node: 'worker-1', pod: 'pod-1', clock: () => 100000,
+    agent: { request: async () => { sent++; return new Response('{}'); } },
+    scenarioURL: 'http://example.test', fetcher: async () => new Response(JSON.stringify({
+      name: state.scenario, revision: state.revision, paused: false, sample: state.domainSample,
+    })),
+  });
+  service.server.listen(0, '127.0.0.1');
+  await once(service.server, 'listening');
+  t.after(() => service.server.close());
+  const base = `http://127.0.0.1:${service.server.address().port}`;
+  delete state.domainSample.links['microwave-backhaul'].mse_db;
+  await service.collect();
+  let observation = await (await fetch(`${base}/observation`)).json();
+  assert.equal(observation.status.state, 'error');
+  assert.equal(sent, 0);
+  state.domainSample.links['microwave-backhaul'].mse_db = -25;
+  state.domainSample.links['microwave-backhaul'].modulation_bits_per_symbol = 5;
+  await service.collect();
+  observation = await (await fetch(`${base}/observation`)).json();
+  assert.equal(observation.status.state, 'error');
+  assert.equal(sent, 0);
 });
 
 test('Prometheus exposes synthetic values only while observations are fresh', async () => {
