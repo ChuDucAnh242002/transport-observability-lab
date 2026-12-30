@@ -43,6 +43,8 @@ export const linkMetricSpecs = {
   delay_ms: ['ms', [0, 200]],
 };
 
+export const degradedPath = (m) => !m.available || m.loss >= 0.02 || m.delayMs >= 50 || m.utilization >= 0.85;
+
 export function linkObservations(at, optical, microwave, measurements, faults = {}) {
   const phase = Math.floor(at / 2000);
   const wave = (rate, offset) => (Math.sin(phase * rate + offset) + 1) / 2;

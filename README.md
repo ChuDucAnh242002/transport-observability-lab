@@ -94,6 +94,31 @@ collector with a mock agent, and removes the container and temporary files.
 It does not deploy Kubernetes or contact network equipment. The test does not
 prove that every two-second source sample is stored.
 
+## Persistent degradation incidents
+
+The simulator monitors each measured optical, microwave and IP link
+independently. An incident opens after at least 30 seconds of continuously
+observed degradation, using the existing lab thresholds: optical power below
+-22 dBm; backhaul loss of at least 2%, delay of at least 50 ms, or utilization
+of at least 85%; or microwave capacity below 100 Mbit/s. An unavailable link
+is also degraded. These are provisional simulation policies, not vendor
+standards or production maintenance thresholds.
+
+Samples must be fresh, valid and no more than six seconds apart. Missing,
+invalid, paused or stale telemetry resets pending detection and marks an open
+incident unknown; it is not evidence of recovery. Three consecutive distinct
+fresh healthy observations resolve an open incident. The dashboard shows the
+last degraded evidence, a timeline, and a rule-based explanation with an
+explicitly unknown cause. Related simulated metrics can share the same source
+and are not independent confirmation. Incident detection does not make route
+decisions; the existing routing workflow continues independently.
+
+Incident state and up to 50 recent incidents are in memory. A simulator reset
+or process restart clears them; Prometheus keeps metric history separately but
+does not persist incident records. The incident evidence is from the shared
+simulation sample, not proof that distributed agents or Prometheus are
+available.
+
 ## Synchronization assurance
 
 Each site has a synthetic local GNSS reference and a network PTP reference.
@@ -419,6 +444,10 @@ not trigger an immediate retry while the original path remains degraded.
 The discovery acceptance case runs the simulated refresh against the local
 dashboard API, checks object relationships and stable IDs on a repeated run,
 and verifies that routing state is unchanged.
+
+The persistent-degradation acceptance case waits for a real 30-second
+simulated optical fault, checks the advisory evidence and unchanged route,
+then verifies recovery after three healthy samples.
 
 After installing the Node dependencies, run:
 

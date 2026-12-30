@@ -33,6 +33,18 @@ type SynchronizationSite = {
   workflow: { status: string; reason: string; samples: number; requiredSamples: number };
   lastOutcome: string | null; timeline: { at: number; message: string }[];
 };
+type DegradationIncident = {
+  id: number; linkId: string; site: string; domain: string;
+  status: 'active' | 'recovering' | 'unknown' | 'resolved';
+  startedAt: number; detectedAt: number; resolvedAt: number | null; recoverySamples: number;
+  evidence: { at: number; values: Record<string, number> };
+  explanation: string; timeline: { at: number; status: string; message: string }[];
+};
+type DegradationState = {
+  persistenceMs: number; recoverySamples: number; maxGapMs: number;
+  links: { linkId: string; site: string; domain: string; state: string; degradedSince: number | null; observedMs: number }[];
+  incidents: DegradationIncident[];
+};
 type LabState = Simulation & {
   grafanaURL: string;
   scenario: string;
@@ -41,6 +53,7 @@ type LabState = Simulation & {
   ai: { enabled: boolean; busy: boolean; privateOrigin: string | null };
   events: { at: number; message: string; site?: SiteId; baseline?: Measurement; observed?: Measurement }[];
   services: Service[];
+  degradation: DegradationState;
   synchronization: Record<SiteId, SynchronizationSite>;
   sites: Record<SiteId, SiteSimulation & { workflow: Workflow; recommendation: { eligible: boolean; reason: string; to?: 'A' | 'B' } }>;
 };
@@ -130,6 +143,39 @@ function CandidateList({ candidates }: { candidates: Candidate[] }) {
     Status: {candidate.Status} · Paired observations: {candidate.NObservations} · Association score: {candidate.MIScore.toFixed(2)} · p-value: {candidate.PValue.toPrecision(2)}
     {candidate.Reason && <> · {candidate.Reason}</>}
   </li>)}</ul>;
+}
+
+function DegradationPanel({ lab }: { lab: LabState | null }) {
+  const state = lab?.degradation;
+  const collecting = state?.links.filter((link) => link.state === 'collecting') ?? [];
+  const unknown = state?.links.filter((link) => link.state === 'unknown') ?? [];
+  const units: Record<string, string> = {
+    received_power_dbm: 'dBm', signal_dbm: 'dBm', rx_power_dbm: 'dBm', tx_power_dbm: 'dBm',
+    attenuation_db: 'dB', mse_db: 'dB', modulation_bits_per_symbol: 'bits/symbol',
+    capacity_mbps: 'Mbit/s', utilization: 'fraction', loss_ratio: 'fraction', delay_ms: 'ms',
+  };
+  return <section className="panel">
+    <p className="eyebrow">SIMULATED PERSISTENT DEGRADATION</p><h2>Link incidents and advisory investigation</h2>
+    <p className="muted">An incident opens after 30 seconds of continuously observed degradation and resolves after three fresh healthy samples. These synthetic observations are not proof of a physical root cause and do not control routes.</p>
+    {!state ? <p>Waiting for simulation state.</p> : <>
+      {unknown.length > 0 && <p className="muted">Telemetry unknown for {unknown.map((link) => link.linkId).join(', ')}; missing data is not recovery.</p>}
+      {collecting.length > 0 && <ul className="candidates">{collecting.map((link) =>
+        <li key={link.linkId}>{link.linkId}: collecting degraded observations ({(link.observedMs / 1000).toFixed(0)} / {state.persistenceMs / 1000} seconds)</li>)}</ul>}
+      {state.incidents.length === 0 ? <p>No persistent incidents recorded.</p> : <div className="service-grid">{state.incidents.map((incident) =>
+        <article className="service" key={incident.id}>
+          <div className="section-head"><h3>{incident.linkId}</h3><strong className={`service-status ${incident.status === 'unknown' ? 'unknown' : incident.status === 'resolved' ? 'meets-checks' : 'at-risk'}`}>{incident.status}</strong></div>
+          <p>Detected {new Date(incident.detectedAt).toLocaleString()} after at least {(incident.detectedAt - incident.startedAt) / 1000} seconds of observed degradation.</p>
+          {incident.status === 'recovering' && <p>Fresh healthy samples: {incident.recoverySamples} / {state.recoverySamples}.</p>}
+          {incident.status === 'unknown' && <p>Telemetry is unavailable or stale; recovery is not established.</p>}
+          <p>{incident.explanation}</p>
+          <p className="muted">Last degraded evidence at {new Date(incident.evidence.at).toLocaleTimeString()}: {Object.entries(incident.evidence.values).map(([key, value]) =>
+            `${key.replaceAll('_', ' ')}: ${Number.isInteger(value) ? value : value.toFixed(3)}${units[key] ? ` ${units[key]}` : ''}`).join(' · ')}</p>
+          <details><summary>Incident timeline</summary><ol>{incident.timeline.map((event, index) =>
+            <li key={`${event.at}-${index}`}>{new Date(event.at).toLocaleTimeString()} · {event.message}</li>)}</ol></details>
+        </article>)}</div>}
+      <p className="muted">Incident history is held in memory and resets when the simulator resets or restarts.</p>
+    </>}
+  </section>;
 }
 
 function ServicePanel({ lab }: { lab: LabState | null }) {
@@ -468,6 +514,7 @@ function App() {
         <span className="muted" aria-live="polite">{lab ? lab.paused ? 'Telemetry paused' : lab.fresh ? 'Telemetry fresh' : 'Telemetry stale — actions blocked' : 'Waiting for telemetry'}</span>
       </section>
       <ServicePanel lab={lab} />
+      <DegradationPanel lab={lab} />
       <SynchronizationPanel lab={lab} busy={busy} anyTrial={anyTrial} action={action} />
       <DiscoveryPanel />
       <section className="panel"><p className="eyebrow">SHARED SIMULATION</p><h2>Geographic transport topology</h2>

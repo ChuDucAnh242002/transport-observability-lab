@@ -1,7 +1,8 @@
-import { linkObservations, observation, SCENARIOS, topology } from './distributed.mjs';
+import { degradedPath as degraded, linkObservations, observation, SCENARIOS, topology } from './distributed.mjs';
 import { RouteWorkflow } from './workflow.mjs';
 import { serviceAssessments } from './services.mjs';
 import { SynchronizationAssurance } from './synchronization.mjs';
+import { IncidentMonitor } from './incidents.mjs';
 
 const FRESH_MS = 6000;
 const VERIFY_SAMPLES = 3;
@@ -9,8 +10,6 @@ const VERIFY_TIMEOUT_MS = 10000;
 
 const rounded = (n) => Math.round(n * 10000) / 10000;
 const fresh = (measurement, now) => measurement && now >= measurement.at && now - measurement.at <= FRESH_MS;
-const degraded = (m) => !m.available || m.loss >= 0.02 || m.delayMs >= 50 || m.utilization >= 0.85;
-
 export class TransportLab {
   constructor(clock = Date.now) {
     this.clock = clock;
@@ -26,6 +25,7 @@ export class TransportLab {
     this.events = [];
     this.workflow = new RouteWorkflow(clock, fresh, degraded);
     this.synchronization = new SynchronizationAssurance();
+    this.incidentMonitor = new IncidentMonitor();
     this.siteRevision = 0;
     this.lastOutcome = null;
     this.site2 = { route: 'A', measurements: null, trial: null, siteRevision: 0, lastOutcome: null,
@@ -92,7 +92,8 @@ export class TransportLab {
     if (typeof paused !== 'boolean') throw new Error('paused must be a boolean');
     this.paused = paused;
     this.record(paused ? 'Telemetry paused' : 'Telemetry resumed');
-    if (!paused) this.tick();
+    if (paused) this.incidentMonitor.observe(this.domainSample, true, this.clock());
+    else this.tick();
   }
 
   reset() {
@@ -108,6 +109,7 @@ export class TransportLab {
     this.workflow.reset();
     this.site2.workflow.reset();
     this.synchronization.reset();
+    this.incidentMonitor.reset();
     this.siteRevision++;
     this.site2.siteRevision++;
     this.tick();
@@ -127,6 +129,7 @@ export class TransportLab {
     this.synchronization.observe(this, now, !this.paused);
     this.workflow.observe(this, now, !this.paused);
     this.site2.workflow.observe(this, now, !this.paused);
+    this.incidentMonitor.observe(this.domainSample, this.paused, now);
     return this.snapshot(now);
   }
 
@@ -258,6 +261,7 @@ export class TransportLab {
       measurements: this.measurements, fresh: !!(fresh(this.measurements?.A, now) && fresh(this.measurements?.B, now)),
       recommendation: this.recommendation(now), trial: this.trial, events: this.events, domainSample: this.domainSample,
       workflow: sites['site-1'].workflow, sites, synchronization,
+      degradation: this.incidentMonitor.snapshot(this.domainSample, this.paused, now),
       services: serviceAssessments(this, now, fresh, null, null, synchronization),
     };
   }

@@ -147,6 +147,57 @@ class TransportLabLibrary:
         if current["route"] != self.discovery_route or current["revision"] != self.discovery_revision:
             raise AssertionError("Discovery changed the existing routing simulation")
 
+    @keyword("Trigger Optical Link Degradation")
+    def trigger_optical_link_degradation(self) -> None:
+        state = self._request_json("POST", "/api/link-condition", {
+            "id": "optical-fronthaul-2", "condition": "degraded",
+        })
+        if state["route"] != "A" or state["degradation"]["incidents"]:
+            raise AssertionError("A new optical fault must not immediately create an incident or change the route")
+
+    @keyword("Wait For Persistent Optical Incident")
+    def wait_for_persistent_optical_incident(self, timeout: float = 45) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            state = self._request_json("GET", "/api/state", timeout=2)
+            if state["route"] != "A":
+                raise AssertionError("Optical incident monitoring must not change the route")
+            incidents = state["degradation"]["incidents"]
+            if incidents:
+                incident = incidents[0]
+                if (
+                    len(incidents) != 1
+                    or incident["linkId"] != "optical-fronthaul-2"
+                    or incident["status"] != "active"
+                    or incident["detectedAt"] - incident["startedAt"] < 30000
+                    or incident["evidence"]["values"]["received_power_dbm"] >= -22
+                    or "cause is unknown" not in incident["explanation"]
+                ):
+                    raise AssertionError(f"Unexpected persistent incident: {incidents}")
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"Persistent optical incident was not detected within {timeout} seconds")
+
+    @keyword("Restore Optical Link And Wait For Recovery")
+    def restore_optical_link_and_wait_for_recovery(self, timeout: float = 12) -> None:
+        self._request_json("POST", "/api/link-condition", {
+            "id": "optical-fronthaul-2", "condition": "healthy",
+        })
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            state = self._request_json("GET", "/api/state", timeout=2)
+            incident = state["degradation"]["incidents"][0]
+            if state["route"] != "A":
+                raise AssertionError("Incident recovery must not change the route")
+            if incident["status"] == "resolved":
+                if incident["recoverySamples"] != 3 or incident["resolvedAt"] is None:
+                    raise AssertionError(f"Recovery was not supported by three samples: {incident}")
+                return
+            if incident["status"] != "recovering":
+                raise AssertionError(f"Unexpected incident state during recovery: {incident}")
+            time.sleep(0.2)
+        raise AssertionError(f"Optical incident did not resolve within {timeout} seconds")
+
     @keyword("Route Should Still Be A And Collecting")
     def route_should_still_be_a_and_collecting(self, state: dict[str, Any]) -> None:
         site = state["sites"]["site-1"]
